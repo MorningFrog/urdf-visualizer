@@ -1,187 +1,96 @@
-<div align="center"> 
-<img src="./media/images/URDF-Visualizer-banner.jpg" alt="icon"/>
+![URDF Visualizer 横幅](media/images/URDF-Visualizer-banner.jpg)
 
-<h1>Urdf Visualizer</h1>
+# URDF Visualizer
 
-[English](./README.md) / 简体中文
+[English](README.md) · 简体中文
 
-A VSCode extension for visualizing URDF files and xacro files.
+在 VS Code 中预览 URDF 和 Xacro 机器人模型。可以拖动关节，查看连杆的碰撞几何体和等效惯量盒，也可以直接在模型表面选点测量。界面支持简体中文和英文。
 
-用于可视化 URDF 和 xacro 文件的 VSCode 扩展.
+## 打开预览
 
-![License](https://img.shields.io/github/license/MorningFrog/urdf-visualizer?color=blue)
-[![Version](https://vsmarketplacebadges.dev/version/MorningFrog.urdf-visualizer.svg?color=blue)](https://marketplace.visualstudio.com/items?itemName=MorningFrog.urdf-visualizer)
-[![Installs](https://vsmarketplacebadges.dev/installs/MorningFrog.urdf-visualizer.svg?color=blue)](https://marketplace.visualstudio.com/items?itemName=MorningFrog.urdf-visualizer)
-[![Downloads](https://vsmarketplacebadges.dev/downloads/MorningFrog.urdf-visualizer.svg?color=blue)](https://marketplace.visualstudio.com/items?itemName=MorningFrog.urdf-visualizer)
-[![Rating](https://vsmarketplacebadges.dev/rating/MorningFrog.urdf-visualizer.svg?color=blue)](https://marketplace.visualstudio.com/items?itemName=MorningFrog.urdf-visualizer)
-![Stars](https://img.shields.io/github/stars/MorningFrog/urdf-visualizer?style=social)
-</div>
+1. 在 VS Code 1.70 或更高版本的**扩展**面板搜索并安装 **URDF Visualizer**（`morningfrog.urdf-visualizer`）。如果已有发行版 `.vsix` 文件，可在扩展面板的 **…** 菜单中选择**从 VSIX 安装**。[扩展市场](https://marketplace.visualstudio.com/items?itemName=MorningFrog.urdf-visualizer) · [发行包](https://github.com/MorningFrog/urdf-visualizer/releases)
+2. 打开模型所在的工作区文件夹，在编辑器中选中 `.urdf` 或顶层 `.xacro` 文件。只用基本几何体或同目录网格的 URDF 也可以单独打开。
+3. 在命令面板运行 **URDF Visualizer: 预览 URDF/Xacro**，或点击编辑器工具栏的眼睛图标。预览会在编辑器旁边打开。
 
-## 特性
+![5.3.0 实录（2 倍速）。打开 LEAP Hand 预览，用关节滑块弯曲手指，查看碰撞几何体，再复位关节并旋转视角。](media/images/demonstration.gif)
 
-![demonstration](media/images/demonstration.gif)
+## 配置软件包与网格路径
 
-- 预览与检查: 可视化 URDF 和 Xacro 文件，切换 visual/collision/inertia 显示，单独控制各个 Link 的可见性，并查看 joint/link 的名称与坐标系。
-- 交互: 可在视图中直接拖动关节，在切换文件时保留视角，并可选恢复关节状态。
-- 测量: 支持坐标值、距离、角度和面积测量，并可配置默认测量选项。
-- 界面与本地化: 全新的 UI 设计，包含控制面板、Link 列表、Joint 列表和设置面板，并支持英语和简体中文。
-  > 如果你需要更多语言支持, 可以在仓库的 Issue 中提出
+如果模型使用 `package://` 或 Xacro 的 `$(find …)`，请在模型所属工作区文件夹的 `.vscode/settings.json` 中，将 ROS 包名映射到包目录。例如，工作区中有文件 `src/arm_description/meshes/base.stl`，可使用以下配置。
 
-## 扩展设置
-
-这些设置按用途分组如下:
-
-### 包路径解析
-
-- `urdf-visualizer.packages`
-  
-  将 ROS/ROS2 功能包名称映射到本地目录, 用于解析 URDF/Xacro 文件中的 `package://<package_name>` 路径. 建议在工作空间的 `.vscode/settings.json` 中配置, 其中 **key 为功能包名称**, **value 为对应路径**, 例如:
-  
-  ```json
-  // settings.json
-  {
-    // other settings
-    "urdf-visualizer.packages": {
-        "fake_robot": "src/fake_robot"
-    },
-    // other settings
+```json
+{
+  "urdf-visualizer.packages": {
+    "arm_description": "src/arm_description"
   }
-  ```
-  等价于:
-  ```json
-  {
-    // other settings
-    "urdf-visualizer.packages": {
-        "fake_robot": "${workspaceFolder}/src/fake_robot"
-    },
-    // other settings
-  }
-  ```
+}
+```
 
-  支持的特殊路径变量:
-  - `${workspaceFolder}` 表示工作空间路径
-  - `${workspaceFolder:<workspace_name>}` 表示多根工作区(multi-root workspace)中某个工作空间的路径
-  - `${env:<environment_variables>}` 表示环境变量 `<environment_variables>` 的值
-  
-  > 在 ≥4.4.0 的 URDF Visualizer 中可以直接使用相对路径表示相对于工作空间的路径, 无需 `${workspaceFolder}/` 前缀
+模型随后就能通过 `package://arm_description/meshes/base.stl` 引用网格。普通相对路径（如 `meshes/base.stl`）则从预览文档所在目录解析。支持的网格格式有 STL、OBJ、DAE、glTF 和 GLB。
 
-### 重渲染与缓存
+| 包路径配置值 | 对应目录 |
+| --- | --- |
+| `src/arm_description` | 相对于预览文档所属的工作区文件夹。如果文档位于工作区以外，则相对于文档所在目录。 |
+| `${workspaceFolder}/src/arm_description` | 显式指定预览文档所属的工作区文件夹。 |
+| `${workspaceFolder:shared}/tools` | 多根工作区中名为 `shared` 的根目录下的 `tools`。 |
+| `${env:ROBOT_ASSETS}/arm_description` | 使用扩展宿主进程可读取的环境变量。 |
+| 绝对路径 | 直接指定包目录，也可指向工作区外的软件包。 |
 
-- `urdf-visualizer.renderOnSave`: 保存当前文件时重新渲染.
+Xacro 支持文件包含、属性作用域、惰性求值和 `xacro.load_yaml()`。相对 YAML 路径以表达式所在的 Xacro 目录为基准，文件的实际路径须位于扩展宿主文件系统上的工作区文件夹内。ROS 2 模型可以通过关节的位置状态接口（`state_interface`）提供 `initial_value`，旋转关节使用弧度，移动关节使用米。
 
-- `urdf-visualizer.reRenderWhenSwitchFile`: 切换活动文件时重新渲染.
+## 查看与刷新模型
 
-- `urdf-visualizer.cacheCameraView`: 为每个文件缓存并恢复相机视角.
+| 操作 | 方法 |
+| --- | --- |
+| 调整视角 | 在空白处按住左键拖动可旋转，按住右键拖动可平移，滚动滚轮可缩放。 |
+| 移动关节 | 拖动连接到可动关节的连杆，或使用关节滑块。 |
+| 检查几何体 | 切换可视几何体、碰撞几何体、惯量盒和坐标系。连杆树可以切换整个分支的可见性，平铺列表可以只切换一个连杆。 |
+| 编辑被包含的 Xacro | 先预览顶层 Xacro，再点击文件名旁的锁。开启保存刷新后，保存子 Xacro 会刷新锁定的顶层模型。 |
+| 手动刷新或切换文件 | **重新加载**会刷新当前预览目标。要主动切换文件，在编辑器中选中另一个模型并再次运行预览命令。 |
 
-- `urdf-visualizer.cacheJointValues`: 为每个文件缓存并恢复关节值状态.
+新模型加载期间，上一次成功的模型仍然可见。解析失败时，错误消息会指出本次请求的文件，预览标题仍对应画面中的模型。如果缺少软件包，提示会列出需要添加映射的包名。
 
-- `urdf-visualizer.cacheMesh`: 缓存 mesh 资源, 加快重复加载速度.
+## 在模型上测量
 
-### 默认预览状态
+在预览中选择测量工具，然后点击模型表面选点。
 
-所有 `urdf-visualizer.default.*` 都用于定义新打开预览时的初始状态, 之后仍可在 webview UI 中继续调整.
+| 工具 | 选点方式 |
+| --- | --- |
+| 坐标 | 依次点击要查看的点，每个点的坐标都会保留在画面上。 |
+| 距离 | 依次点击 A、B、C 三点，即可同时读出 A–B 和 B–C 两段长度。继续选点可添加下一段。 |
+| 角度 | 依次选三点，第二点为角的顶点。选中第三点即完成。 |
+| 面积 | 沿边界依次选取至少三个顶点，按 **Enter** 闭合轮廓。 |
 
-- 几何体与坐标系: `urdf-visualizer.default.showVisual`, `urdf-visualizer.default.showCollision`, `urdf-visualizer.default.showInertia`, `urdf-visualizer.default.showInertiaWhenHover`, `urdf-visualizer.default.showWorldFrame`, `urdf-visualizer.default.showJointFrames`, `urdf-visualizer.default.jointFrameSize`, `urdf-visualizer.default.showLinkFrames`, `urdf-visualizer.default.linkFrameSize`
+点数足够时，按 **Enter** 或双击可完成测量，按 **Esc** 可退出工具。在预览设置中可调整长度单位、角度单位和标签精度。面积使用所选长度单位的平方。
 
-- 单位与颜色: `urdf-visualizer.default.lengthUnit`, `urdf-visualizer.default.angleUnit`, `urdf-visualizer.default.collisionColor`, `urdf-visualizer.default.inertiaColor`
+任意平面上的凹多边形都可以测量。选点不共面时，读数是画面中三角曲面的面积。请选择没有自相交的边界，以获得有定义的面积。
 
-- 测量默认值: `urdf-visualizer.default.measurement.precision`, `urdf-visualizer.default.measurement.useSciNotation`, `urdf-visualizer.default.measurement.labelSize`, `urdf-visualizer.default.measurement.labelColor`, `urdf-visualizer.default.measurement.lineColor`, `urdf-visualizer.default.measurement.lineThickness`, `urdf-visualizer.default.measurement.pointColor`, `urdf-visualizer.default.measurement.pointSize`, `urdf-visualizer.default.measurement.surfaceColor`
+![5.3.0 实录（2 倍速）。在机械手上点选三处，查看三组坐标。按相同顺序再选三点，读取两段长度，随后测量角度和凹多边形面积。](media/images/measure.gif)
 
-### 外观与交互
+## 设置预览默认值
 
-- `urdf-visualizer.backgroundColor`: 设置 3D 视图背景颜色, 需要是以 `#` 开头的十六进制颜色值.
+在 VS Code 设置中搜索 `@ext:morningfrog.urdf-visualizer`。在 `settings.json` 中使用下表的键名时，需要加上前缀 `urdf-visualizer.`。
 
-- `urdf-visualizer.showTips`: 显示或隐藏操作提示.
+| 设置 | 默认值 | 作用 |
+| --- | --- | --- |
+| `renderOnSave` | `true` | 保存 URDF 或 Xacro 时刷新预览。 |
+| `reRenderWhenSwitchFile` | `true` | 预览未锁定时跟随当前活动的 URDF 或 Xacro。 |
+| `cacheCameraView` | `true` | 切回文件时恢复相机视角。 |
+| `cacheJointValues` | `false` | 切回文件时恢复已调整的关节值。 |
+| `cacheMesh` | `true` | 在同一预览面板中复用已加载的网格。 |
+| `backgroundColor` | `"#cccccc"` | 设置预览背景色。 |
+| `showTips` | `true` | 显示鼠标和键盘操作提示。 |
+| `highlightJointWhenHover` / `highlightLinkWhenHover` | `true` / `false` | 悬停时高亮相应的关节或连杆坐标系。 |
 
-- `urdf-visualizer.highlightJointWhenHover`: 鼠标悬停时在顶部高亮显示 joint 坐标系.
+下表列出预览外观的初始设置。打开预览后，也可以直接在界面中调整。
 
-- `urdf-visualizer.highlightLinkWhenHover`: 鼠标悬停时在顶部高亮显示 link 坐标系.
+| 接在 `urdf-visualizer.` 之后的前缀 | 分组 | 设置项 |
+| --- | --- | --- |
+| `default.` | 几何体与颜色 | `showVisual`、`showCollision`、`showInertia`、`showInertiaWhenHover`、`collisionColor`、`inertiaColor` |
+| `default.` | 坐标系 | `showWorldFrame`、`showJointFrames`、`showLinkFrames`、`jointFrameSize`、`linkFrameSize` |
+| `default.` | 单位 | `lengthUnit`（`meter`、`centimeter`、`millimeter`）和 `angleUnit`（`degree`、`radian`） |
+| `default.measurement.` | 标签与样式 | `precision`、`useSciNotation`、`labelSize`、`labelColor`、`lineThickness`、`lineColor`、`pointSize`、`pointColor`、`surfaceColor` |
 
-## 说明
+## 5.3.0 版本变化
 
-> [!IMPORTANT]
-> 请在包含 URDF/Xacro 所需资源文件的文件夹中打开 VSCode. 如果只单独打开一个 URDF/Xacro 文件, 可能无法正确找到 mesh 资源.
-
-有两种方式开始预览 URDF 或 Xacro 文件:
-- 在 VSCode 中使用 `Ctrl+Shift+P` 打开命令栏, 选择 `URDF Visualizer: Preview URDF/Xacro`
-- 单击文件右上角的 <img src="media/images/view_icon.png" alt="view icon" style="height:1em; vertical-align:middle;"> 按钮
-> 两种操作都要求 URDF/Xacro 文件处于激活状态
-
-操作:
-- 视角控制: 在空白处按住鼠标左键拖动可旋转视角, 按住鼠标右键拖动可平移视角.
-- 关节控制: 在与关节直接连接的 link 上按住鼠标左键并拖动.
-- 测量: 单击右上角四个按钮中的一个, 开始测量坐标值、距离、角度或面积.
-
-![measure](media/images/measure.gif)
-
-## 安装
-
-有三种安装方式:
-- 在 VSCode 的扩展中搜索 URDF Visualizer 并安装.
-- 在 VSCode 中使用 `Ctrl+Shift+P` 打开命令栏, 输入 `ext install morningfrog.urdf-visualizer`.
-- 在该仓库的 Release 中下载 `.vsix` 文件, 然后在 VSCode 的扩展右上角选择 "从 VSIX 安装", 选择下载的 `.vsix` 文件进行安装.
-
-
-## 已知问题
-
-- 面积测量时, 如果出现凹多边形, 面积结果可能错误.
-
-## Release Notes
-
-### 5.2.2
-
-修复 (感谢 @Mr-tooth, #34):
-
-- 修复 URDF/Xacro 预览中胶囊几何体缺失的问题，保留 visual/collision 的尺寸、位姿、材质和透明度。
-- 修复胶囊参数无效时预览被清空且没有错误提示的问题，保留上一次成功加载的模型并显示错误信息。
-
-### 5.2
-
-增加 (感谢 @legalaspro):
-
-- 改进 ROS 2 xacro 兼容性，支持更接近 Python xacro 的属性解析方式，包括局部属性作用域、惰性属性求值、顶层属性求值，以及带替换表达式的属性解析。
-- 支持 `xacro.load_yaml()`，可读取工作区内的 YAML 配置并在 xacro 表达式中使用。
-- xacro 预览锁定。锁定后，保存被包含的子 xacro 文件会重新渲染当前顶层预览，而不会切换到刚保存的子文件。
-- Link 列表支持树形视图和扁平视图切换。
-
-### 5.1
-
-增加:
-
-- 惯性可视化支持, 相关设置项为 `urdf-visualizer.default.showInertia` 和 `urdf-visualizer.default.showInertiaWhenHover`.  
-
-### 5.0
-
-增加:
-
-- 全新的 UI 设计
-- 可以单独切换各个 Link 的显示状态
-- 为预览和测量相关设置提供默认配置, 可通过 VSCode 设置调整
-- 在切换文件时保留视角和关节角度状态(可通过 `urdf-visualizer.cacheCameraView` 和 `urdf-visualizer.cacheJointValues` 设置启用/禁用)
-- xacro 解析支持 `**` 运算符(幂运算), 感谢 @IvanFan-Van (#19)
-
-### 4.x
-
-- 增加了多语言支持、操作提示显示开关、世界坐标系显示切换，以及侧边栏中更丰富的关节信息。
-- 增强了模型检查能力，包括鼠标悬停名称显示、joint/link 坐标系显示与高亮、Joint 轴显示，以及坐标值测量。
-- 扩展了测量功能，支持配置单位、精度、科学计数法以及标签和线条等样式设置。
-- 优化了兼容性和易用性，包括支持相对包路径、更多数学表达式，以及更友好的包缺失提示。
-- 增加了 mesh 缓存和相机视角缓存，改善模型加载速度和文件切换体验。
-
-### 3.x
-
-- 增加了距离/角度/面积的测量功能.
-- 增加了操作提示.
-
-### 2.x
-
-- 添加了关节角度的可视化.
-- 优化了扩展体验.
-
-### 1.x
-
-Initial release of URDF Visualizer.
-
-## 开发与依赖维护
-
-构建使用 Node.js 22（见 `.nvmrc`），扩展仍支持 VS Code 1.70 及以上。执行 `npm run ci:install` 按两个已提交的锁文件安装，再执行 `npm test -- --code-version stable`。普通 `npm install` 仍会自动安装前端，方便开发。依赖升级和验证均由维护者手动执行；`git pull` 只同步 Git 内容，GitHub Actions 仅保留手动触发的发布流程。完整检查流程见[维护说明](DEVELOPING.md)。
+连续保存或快速切换文件时，预览显示最近一次请求的模型。解析失败时，上一次有效的模型仍然可见。多根工作区按模型所属的文件夹解析包路径。凹多边形的面积读数与填充区域一致，静止场景停止重绘。[完整更新日志](CHANGELOG.md) · [开发与测试指南](DEVELOPING.md)

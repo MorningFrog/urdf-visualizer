@@ -6,6 +6,9 @@ node_modules/**
 src/**
 scripts/**
 .docs/**
+.stignore*
+.stfolder/**
+.stversions/**
 .nvmrc
 release/**
 media_origin/**

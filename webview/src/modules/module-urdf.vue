@@ -11,20 +11,15 @@ import { computeEquivalentInertiaBox } from '@/utils/inertia-tools';
 import { instantiateMesh } from '@/utils/mesh-materials';
 import { computeRobotBounds } from '@/utils/threejs-tools';
 import * as THREE from 'three';
-import { LoadingManager } from "three";
-import { ColladaLoader } from "three/examples/jsm/loaders/ColladaLoader.js";
-import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader.js";
-import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
 import type {
-    URDFCollider,
     URDFJoint,
     URDFLink,
     URDFRobot,
-    URDFVisual,
 } from "urdf-loader";
-import URDFLoader from "urdf-loader";
-import { parseUrdfWithCapsules } from "../utils/parse-urdf";
+import { disposeReplacedModel } from "@/utils/dispose-model";
+import { loadRobot } from "@/utils/load-robot";
+import { cancelPreview, incomingPreview } from "@/stores/preview";
+import type { PreviewModel } from "../../../src/preview-message";
 
 import { camera, controls, scene } from '@/stores/scene-store';
 import { setJointValue, urdfStore, type LinkTreeNode } from '@/stores/urdf-store';
@@ -37,28 +32,12 @@ import { vscode } from '@/utils/vscode-api';
 /** 全局尺寸, 用于缩放坐标系 */
 const globalScale = ref(1.0);
 
-type MeshLoad = { pending: number; resolve: (() => void) | null };
-let activeMeshLoad: MeshLoad = { pending: 0, resolve: null };
-let awaitingReload = false;
-
 // 记录当前 load robot 时初始的相机位姿
 const initialTarget = new THREE.Vector3();
 const initialPosition = new THREE.Vector3();
 let initialZoom = 1.0;
-// 当前相机位姿对应的文件和工作目录
-let currentCameraFile = "";
-let currentCameraWorkingPath = "";
-// 当前关节状态对应的文件和工作目录
-let currentJointFile = "";
-let currentJointWorkingPath = "";
-/** 记录各个文件的相机位姿, 格式: { workingPath: { filename: { position, target, zoom } } } */
-const cameraPoses: Map<string, Map<string, {
-    position: THREE.Vector3,
-    target: THREE.Vector3,
-    zoom: number
-}>> = new Map();
-/** 记录各个文件的关节值, 格式: { workingPath: { filename: { jointName: value } } } */
-const jointValuePoses: Map<string, Map<string, Record<string, number>>> = new Map();
+const cameraPoses = new Map<string, { position: THREE.Vector3; target: THREE.Vector3; zoom: number }>();
+const jointValuePoses = new Map<string, Record<string, number>>();
 
 watch(() => vscodeSettings.cacheCameraView, (enable) => {
     if (!enable) {
@@ -181,9 +160,7 @@ const createInertiaHelper = (link: URDFLink): InertiaHelperInstance | null => {
 };
 
 const { collisionMaterial,
-    manager, loaderURDF, loaderSTL, loaderGLTF, loaderCollada, loaderOBJ,
     meshCache,
-    worldAxes, jointAxes, linkAxes, inertiaHelpers,
 } = (() => {
     // 碰撞体材质
     const collisionMaterial = new THREE.MeshPhongMaterial({
@@ -202,22 +179,6 @@ const { collisionMaterial,
         collisionMaterial.needsUpdate = true;
     });
 
-    // 创建模型加载器
-    const manager = new LoadingManager();
-    const loaderURDF = new URDFLoader(manager);
-    const loaderSTL = new STLLoader(manager);
-    const loaderGLTF = new GLTFLoader(manager);
-    const loaderCollada = new ColladaLoader(manager);
-    const loaderOBJ = new OBJLoader(manager);
-
-    // 设置ROS功能包所在的目录
-    watch(() => vscodeSettings.packages, (packages) => {
-        loaderURDF.packages = packages;
-    }, { immediate: true });
-    // 确保 visual 和 collison 都被解析
-    loaderURDF.parseCollision = true;
-    loaderURDF.parseVisual = true;
-
     // mesh 缓存对象
     const meshCache = new Map<string, THREE.Object3D>();
     watch(() => vscodeSettings.cacheMesh,
@@ -228,136 +189,13 @@ const { collisionMaterial,
         }, { immediate: true }
     );
 
-    // 设置资源处理函数
-    manager.setURLModifier((url: string): string => {
-        // 保留浏览器/WebView 已可访问的 URL, 否则会破坏 GLTFLoader
-        // 为嵌入纹理创建的 blob: URL 以及 data:/https: 资源.
-        if (/^(?:blob:|data:|https?:|vscode-webview:|vscode-file:|vscode-resource:)/i.test(url)) {
-            return url;
-        }
-
-        let localPath = url.replace(/\\/g, "/");
-
-        if (localPath.startsWith("file://")) {
-            try {
-                localPath = decodeURI(new URL(localPath).pathname);
-            } catch {
-                localPath = localPath.replace(/^file:\/\//i, "");
-            }
-        }
-
-        // 对于 Windows 系统, 需要补齐 `/` 前缀, 以匹配 webview 资源路径格式.
-        if (!localPath.startsWith("/")) {
-            localPath = "/" + localPath;
-        }
-
-        return vscodeSettings.uriPrefix + localPath;
-    });
-
-    // 设置 loaderURDF 的 workingPath
-    watch(() => vscodeSettings.workingPath, (newPath) => {
-        loaderURDF.workingPath = newPath;
-    }, { immediate: true });
-
-    // 设置 mesh 处理函数
-    loaderURDF.loadMeshCb = (
-        path: string,
-        manager: LoadingManager,
-        material: THREE.Material,
-        onComplete: (mesh: THREE.Object3D, err?: Error) => void
-    ) => {
-        const ext = path.split(/[?#]/, 1)[0]?.split(/\./g).pop()?.toLowerCase();
-        const useUrdfMaterial = ext === "stl" || ext === "obj";
-
-        // 每个 visual 使用独立材质, 缓存只保存原始网格模板.
-        if (vscodeSettings.cacheMesh && meshCache.has(path)) {
-            const cachedMesh = instantiateMesh(meshCache.get(path)!, material, useUrdfMaterial);
-            onComplete(cachedMesh);
-            return;
-        }
-        // 否则, 通过相应的 loader 加载 mesh
-
-        const webview_path = path;
-
-        // 封装处理函数
-        const handleComplete = (
-            mesh: THREE.Object3D | null,
-            err?: Error
-        ) => {
-            if (vscodeSettings.cacheMesh && mesh) {
-                // 成功时缓存结果
-                meshCache.set(path, mesh);
-            }
-            // Upstream accepts null on failure, but its callback type omits it.
-            // @ts-expect-error: URDFLoader checks obj before adding it to the robot.
-            onComplete(mesh ? instantiateMesh(mesh, material, useUrdfMaterial) : null, err);
-
-            // 只影响“当前这次 load”
-            if (meshLoad !== activeMeshLoad) return;
-
-            meshLoad.pending--;
-            if (meshLoad.pending === 0) meshLoad.resolve?.();
-        };
-
-        const meshLoad = activeMeshLoad;
-        meshLoad.pending++;
-        switch (ext) {
-            case "gltf":
-            case "glb":
-                loaderGLTF.load(
-                    webview_path,
-                    (result: any) => handleComplete(result.scene),
-                    undefined,
-                    // @ts-ignore
-                    (err: Error) => handleComplete(null, err)
-                );
-                break;
-            case "obj":
-                loaderOBJ.load(
-                    webview_path,
-                    (result: any) => handleComplete(result),
-                    undefined,
-                    // @ts-ignore
-                    (err: Error) => handleComplete(null, err)
-                );
-                break;
-            case "dae":
-                loaderCollada.load(
-                    webview_path,
-                    (result: any) => handleComplete(result.scene),
-                    undefined,
-                    // @ts-ignore
-                    (err: Error) => handleComplete(null, err)
-                );
-                break;
-            case "stl":
-                loaderSTL.load(
-                    webview_path,
-                    (result: any) => {
-                        const material = new THREE.MeshPhongMaterial();
-                        handleComplete(new THREE.Mesh(result, material));
-                    },
-                    undefined,
-                    // @ts-ignore
-                    (err: Error) => handleComplete(null, err)
-                );
-                break;
-            default:
-                // 如果是其他格式, 则直接返回错误
-                handleComplete(
-                    null,
-                    new Error(`Unsupported mesh file format: ${ext}`)
-                );
-        }
-    };
-
     // 创建世界坐标系
     const worldAxes: THREE.AxesHelper = new THREE.AxesHelper(1);
     worldAxes.layers.set(1); // 设置为注释层
     scene.add(worldAxes);
     watch(() => visualSettings.showWorldFrame, (show) => {
         worldAxes.visible = show;
-    })
+    }, { immediate: true });
     // joint 和 link 的坐标系对象列表
     const jointAxes: Map<string, JointAxesHelper> = new Map();
     const linkAxes: Map<string, LinkAxesHelper> = new Map();
@@ -453,131 +291,33 @@ const { collisionMaterial,
             axes.setSize(size);
         });
     });
-    const modifyFramesVisibilityAndHighlight = ([showFrames, highlightEnabled, hoveredName], [oldShowFrames, oldHighlightEnabled, oldHoveredName], axesMap: Map<string, BaseAxesHelper>) => {
-        // 处理显示切换
-        if (showFrames) {
-            if (!oldShowFrames) {
-                // 没有显示则显示所有 joint 坐标系
-                axesMap.forEach((axes) => {
-                    axes.visible = true;
-                });
-            }
+    type FrameState = readonly [boolean, boolean, string | null];
+    const updateFrames = (axes: Map<string, BaseAxesHelper>, state: FrameState, previous: FrameState) => {
+        const [show, highlight, hovered] = state;
+        const apply = (frame: BaseAxesHelper, name: string) => {
+            const selected = highlight && name === hovered;
+            frame.visible = show || selected;
+            frame.setHovered(selected, highlight);
+        };
+        if (show !== previous[0]) {
+            axes.forEach(apply);
         } else {
-            if (oldShowFrames) {
-                // 之前显示, 现在隐藏
-                axesMap.forEach((axes, jointName) => {
-                    if (highlightEnabled && jointName === hoveredName) {
-                        // 高亮的 joint 坐标系保持显示
-                        return;
-                    }
-                    axes.visible = false;
-                });
-            } else {
-                // 之前没有显示, 现在也没有显示
-                if (oldHoveredName === hoveredName) {
-                    // 悬停对象没有变化
-                    const axesHelper = axesMap.get(hoveredName);
-                    if (axesHelper) {
-                        axesHelper.visible = highlightEnabled;
-                    }
-                } else {
-                    // 悬停对象变化
-                    const oldAxes = axesMap.get(oldHoveredName);
-                    if (oldAxes) {
-                        oldAxes.visible = false;
-                    }
-                    const axesHelper = axesMap.get(hoveredName);
-                    if (axesHelper) {
-                        axesHelper.visible = highlightEnabled;
-                    }
-                }
+            for (const name of new Set([previous[2], hovered])) {
+                const frame = name && axes.get(name);
+                if (frame && name) apply(frame, name);
             }
         }
-
-        // 处理高亮切换
-        if (oldHighlightEnabled === highlightEnabled &&
-            oldHoveredName === hoveredName) {
-            // 高亮状态没有变化则不处理
-            return;
-        }
-        if (oldHoveredName === hoveredName) {
-            // 悬停对象没有变化, 是否高亮完全由 enable 控制
-            const axesHelper = axesMap.get(hoveredName);
-            if (axesHelper) {
-                axesHelper.setHovered(true, highlightEnabled);
-            }
-        } else {
-            // 悬停对象变化, 先取消上一个对象的高亮, 再设置当前对象的高亮
-            const oldAxes = axesMap.get(oldHoveredName);
-            if (oldAxes) {
-                oldAxes.setHovered(false);
-            }
-            const axesHelper = axesMap.get(hoveredName);
-            if (axesHelper) {
-                axesHelper.setHovered(true, highlightEnabled);
-            }
-        }
-
-    }
-    watch(() => [visualSettings.showJointFrames, vscodeSettings.highlightJointWhenHover, urdfStore.hoveredJointName],
-        ([showFrames, highlightEnabled, hoveredName], [oldShowFrames, oldHighlightEnabled, oldHoveredName]) => {
-            modifyFramesVisibilityAndHighlight(
-                [showFrames, highlightEnabled, hoveredName],
-                [oldShowFrames, oldHighlightEnabled, oldHoveredName],
-                jointAxes
-            );
-        });
-    watch(() => [visualSettings.showLinkFrames, vscodeSettings.highlightLinkWhenHover, urdfStore.hoveredLinkName],
-        ([showFrames, highlightEnabled, hoveredName], [oldShowFrames, oldHighlightEnabled, oldHoveredName]) => {
-            modifyFramesVisibilityAndHighlight(
-                [showFrames, highlightEnabled, hoveredName],
-                [oldShowFrames, oldHighlightEnabled, oldHoveredName],
-                linkAxes
-            );
-        });
+    };
+    watch(() => [visualSettings.showJointFrames, vscodeSettings.highlightJointWhenHover, urdfStore.hoveredJointName] as const,
+        (state, previous) => updateFrames(jointAxes, state, previous));
+    watch(() => [visualSettings.showLinkFrames, vscodeSettings.highlightLinkWhenHover, urdfStore.hoveredLinkName] as const,
+        (state, previous) => updateFrames(linkAxes, state, previous));
 
     return {
         collisionMaterial,
-        manager,
-        loaderURDF,
-        loaderSTL,
-        loaderGLTF,
-        loaderCollada,
-        loaderOBJ,
         meshCache,
-        worldAxes,
-        jointAxes,
-        linkAxes,
-        inertiaHelpers
     };
 })();
-
-const isDifferentIncomingFile = (workingPath: string, fileName: string) => {
-    return !!(
-        workingPath &&
-        fileName &&
-        (
-            workingPath !== vscodeSettings.workingPath ||
-            fileName !== vscodeSettings.filename
-        )
-    );
-};
-
-const saveCurrentJointValuesForSwitch = () => {
-    if (!vscodeSettings.cacheJointValues) return;
-    if (!urdfStore.robot) return;
-    if (!isDifferentIncomingFile(currentJointWorkingPath, currentJointFile)) {
-        return;
-    }
-
-    if (!jointValuePoses.has(currentJointWorkingPath)) {
-        jointValuePoses.set(currentJointWorkingPath, new Map());
-    }
-
-    jointValuePoses.get(currentJointWorkingPath)!.set(currentJointFile, {
-        ...urdfStore.jointValues,
-    });
-};
 
 const applyJointValues = (jointValues?: Record<string, number>) => {
     if (!jointValues) return;
@@ -606,42 +346,13 @@ const applyJointValues = (jointValues?: Record<string, number>) => {
  * 处理重置视野
  */
 const resetCameraView = () => {
-    if (!vscodeSettings.requireResetCamera) return;
     if (!urdfStore.robot) return;
-    // 保存相机位姿
-    if (vscodeSettings.cacheCameraView
-        && currentCameraWorkingPath && currentCameraFile
-        && (
-            currentCameraWorkingPath !== vscodeSettings.workingPath ||
-            currentCameraFile !== vscodeSettings.filename
-        )
-    ) {
-        if (
-            !camera.position.equals(initialPosition) ||
-            !controls.target.equals(initialTarget) ||
-            camera.zoom !== initialZoom
-        ) {
-            if (!cameraPoses.has(currentCameraWorkingPath)) {
-                cameraPoses.set(currentCameraWorkingPath, new Map());
-            }
-            const filePoses = cameraPoses.get(currentCameraWorkingPath)!;
-            filePoses.set(currentCameraFile, {
-                position: camera.position.clone(),
-                target: controls.target.clone(),
-                zoom: camera.zoom,
-            });
-        }
-    }
-
-    currentCameraWorkingPath = vscodeSettings.workingPath;
-    currentCameraFile = vscodeSettings.filename;
-
     // 计算物体的包围盒
     const box = computeRobotBounds(urdfStore.robot!);
 
     // 看是否存在相机姿态缓存
     const cameraPose = vscodeSettings.cacheCameraView
-        ? cameraPoses.get(currentCameraWorkingPath)?.get(currentCameraFile)
+        ? cameraPoses.get(vscodeSettings.modelUri)
         : undefined;
     if (cameraPose) {
         // 存在则直接应用
@@ -668,6 +379,7 @@ const resetCameraView = () => {
             center.y + distance + offset,
             center.z + distance + offset
         );
+        camera.zoom = 1;
         camera.lookAt(center);
         controls.target.copy(center);
     }
@@ -679,47 +391,25 @@ const resetCameraView = () => {
     initialTarget.copy(controls.target);
     initialPosition.copy(camera.position);
     initialZoom = camera.zoom;
-    vscodeSettings.requireResetCamera = false;
 
     // 重设坐标系尺寸
-    globalScale.value = Math.max(box.max.x, box.max.y, box.max.z);
+    const size = box.getSize(new THREE.Vector3());
+    globalScale.value = Math.max(size.x, size.y, size.z) || 1;
 };
 
 /**
  * 处理 Visual 和 Collision 的显示切换
  */
-const getOwningLink = (object: THREE.Object3D): URDFLink | null => {
-    let parent = object.parent;
-    while (parent) {
-        // @ts-ignore
-        if (parent.isURDFLink) {
-            return parent as URDFLink;
-        }
-        parent = parent.parent;
-    }
-    return null;
-};
-
-const showVisualCollison = () => {
+const updateGeometryVisibility = () => {
     if (!urdfStore.robot) return;
-
-    // @ts-ignore
-    urdfStore.robot.traverse((child: THREE.Object3D) => {
-        const link = getOwningLink(child);
-        const linkVisible = link
-            ? urdfStore.linkVisibility[link.name] ?? true
-            : true;
-
-        // @ts-ignore
-        if (child.isURDFCollider) {
-            child.visible = linkVisible && visualSettings.showCollision;
+    for (const link of Object.values(urdfStore.robot.links)) {
+        const visible = urdfStore.linkVisibility[link.name] ?? true;
+        for (const node of link.children) {
+            if ("isURDFCollider" in node) node.visible = visible && visualSettings.showCollision;
+            if ("isURDFVisual" in node) node.visible = visible && visualSettings.showVisual;
         }
-        // @ts-ignore
-        else if (child.isURDFVisual) {
-            child.visible = linkVisible && visualSettings.showVisual;
-        }
-    });
-}
+    }
+};
 
 /**
  * 构造关节值和关节类型等信息
@@ -779,16 +469,15 @@ const constructLinkStructure = () => {
         }
     );
 
-    function buildTree(_node:
-        URDFRobot | URDFJoint | URDFLink
+    function buildTree(_node: THREE.Object3D
     ): LinkTreeNode | null {
-        if (_node.isURDFJoint) {
+        if ("isURDFJoint" in _node) {
             for (const childLink of _node.children) {
-                if (childLink.isURDFLink) return buildTree(childLink);
+                if ("isURDFLink" in childLink) return buildTree(childLink);
             }
             return null;
         }
-        if (_node.isURDFLink) {
+        if ("isURDFLink" in _node) {
             const treeNode: LinkTreeNode = {
                 name: _node.name,
                 children: [],
@@ -808,155 +497,81 @@ const constructLinkStructure = () => {
     urdfStore.linkVisibility = linkVisibility;
 }
 
-/** 等待所有 mesh 加载完成 */
-const waitPendingMeshes = (meshLoad: MeshLoad) =>
-    new Promise<void>((resolve) => {
-        if (meshLoad.pending <= 0) return resolve();
-        meshLoad.resolve = resolve;
-    });
-
-/** 删除机器人 */
-const removeRobot = () => {
-    if (!urdfStore.robot) return;
-    scene.remove(markRaw(urdfStore.robot));
-
-    // 重置 urdfStore 内容
-    urdfStore.robot = null;
-    constructJointStructure();
-    constructLinkStructure();
-
-    // 删除 joint 和 link 坐标系
-    jointAxes.clear();
-    linkAxes.clear();
-    inertiaHelpers.clear();
-}
-
-const loadURDF = async () => {
-    // Parse before replacing the preview. A rejected update must not cancel
-    // pending meshes belonging to the previous model.
-    const previousMeshLoad = activeMeshLoad;
-    const meshLoad: MeshLoad = { pending: 0, resolve: null };
-    activeMeshLoad = meshLoad;
+const loadURDF = async (model: PreviewModel) => {
+    let parsing = true;
+    const current = () => parsing && incomingPreview.value === model;
+    const report = (message: string) => {
+        if (current()) vscode.postMessage({ type: "error", requestId: model.requestId, message: `${model.filename}: ${message}` });
+    };
     let robot: URDFRobot;
     try {
-        robot = parseUrdfWithCapsules(loaderURDF, vscodeSettings.urdfText);
+        robot = await loadRobot(model.urdfText, meshCache, () => vscodeSettings.cacheMesh, current, report);
     } catch (error) {
-        activeMeshLoad = previousMeshLoad;
-        vscode.postMessage({
-            type: "error",
-            message: `${vscodeSettings.filename}: ${error instanceof Error ? error.message : String(error)}`,
-        });
+        report(error instanceof Error ? error.message : String(error));
+        parsing = false;
         return;
     }
-    // Release a superseded load; its continuation checks activeMeshLoad.
-    previousMeshLoad.resolve?.();
-    const jointValuesForCurrentFile = (
-        currentJointWorkingPath === vscodeSettings.workingPath &&
-        currentJointFile === vscodeSettings.filename &&
-        Object.keys(urdfStore.jointValues).length > 0
-    )
-        ? { ...urdfStore.jointValues }
-        : undefined;
+    if (!current()) return;
+    const previous = urdfStore.robot;
+    const previousUri = vscodeSettings.modelUri;
+    const switching = model.modelUri !== previousUri;
+    const sameFileJoints = !switching && previous ? { ...urdfStore.jointValues } : undefined;
+    if (previous && switching) {
+        if (vscodeSettings.cacheJointValues) jointValuePoses.set(previousUri, { ...urdfStore.jointValues });
+        if (vscodeSettings.cacheCameraView && (!camera.position.equals(initialPosition) ||
+            !controls.target.equals(initialTarget) || camera.zoom !== initialZoom)) {
+            cameraPoses.set(previousUri, { position: camera.position.clone(), target: controls.target.clone(), zoom: camera.zoom });
+        }
+    }
 
-    saveCurrentJointValuesForSwitch();
-
-    // 删除已有机器人
-    removeRobot();
-    urdfStore.robot = robot;
-    // 添加到场景中
-    scene.add(markRaw(robot));
-    // 构造初始关节值和值上下限
+    for (const link of Object.values(robot.links)) {
+        for (const child of link.children) {
+            if (!("isURDFCollider" in child)) continue;
+            child.traverse(node => {
+                if (node instanceof THREE.Mesh) {
+                    node.material = collisionMaterial;
+                    node.castShadow = node.receiveShadow = false;
+                }
+            });
+        }
+    }
+    if (previous) {
+        scene.remove(previous);
+        disposeReplacedModel(previous, robot);
+    }
+    urdfStore.hoveredLinkName = urdfStore.hoveredJointName = null;
+    urdfStore.isHoveredOnModel = false;
+    urdfStore.robot = markRaw(robot);
+    scene.add(robot);
+    vscodeSettings.modelUri = model.modelUri;
+    vscodeSettings.filename = model.filename;
     constructJointStructure();
-    applyJointValues(
-        jointValuesForCurrentFile ??
-        (
-            vscodeSettings.cacheJointValues
-                ? jointValuePoses.get(vscodeSettings.workingPath)?.get(vscodeSettings.filename)
-                : undefined
-        ) ??
-        vscodeSettings.initialJointValues
-    );
-    currentJointWorkingPath = vscodeSettings.workingPath;
-    currentJointFile = vscodeSettings.filename;
-
-    // 等待 mesh 加载完成
-    await waitPendingMeshes(meshLoad);
-    if (meshLoad !== activeMeshLoad) return; // 已被新加载替代
-
-    // 为 collider 设置默认材质
-    robot.traverse(
-        // @ts-ignore
-        (child: URDFLink | URDFCollider | URDFVisual | THREE.Mesh) => {
-            // @ts-ignore
-            if (child.isURDFCollider) {
-                // @ts-ignore
-                child.traverse((c: THREE.Mesh) => {
-                    c.material = collisionMaterial;
-                    c.castShadow = false;
-                    c.receiveShadow = false;
-                });
-            }
-        }
-    );
-
-    // 处理 Visual 和 Collision 的显示
-    showVisualCollison();
-
-    // 构造 link 名称-显示 映射
+    applyJointValues({ ...model.initialJointValues, ...(sameFileJoints ?? jointValuePoses.get(model.modelUri)) });
     constructLinkStructure();
+    updateGeometryVisibility();
+    if (model.reset_camera || switching) resetCameraView();
+    vscode.postMessage({ type: "previewLoaded", requestId: model.requestId });
+};
 
-    // 设置视野
-    resetCameraView();
-}
-
-watch(
-    () => vscodeSettings.urdfText,
-    (newUrdfText) => {
-        if (!newUrdfText) {
-            if (!awaitingReload) removeRobot();
-            return;
-        }
-        awaitingReload = false;
-        loadURDF();
-    },
-    { immediate: true }
-)
+watch(incomingPreview, model => {
+    if (model) void loadURDF(model);
+}, { immediate: true });
 
 watch(() => [visualSettings.showVisual, visualSettings.showCollision], () => {
-    showVisualCollison();
+    updateGeometryVisibility();
 });
 
 watch(
     () => urdfStore.requireReload,
     (requireReload) => {
         if (requireReload) {
-            // 清除 camera 缓存
-            if (
-                currentCameraWorkingPath &&
-                currentCameraFile &&
-                cameraPoses.has(currentCameraWorkingPath)
-            ) {
-                const filePoses = cameraPoses.get(currentCameraWorkingPath)!;
-                filePoses.delete(currentCameraFile);
-            }
-            // 清除 joint 缓存
-            if (
-                currentJointWorkingPath &&
-                currentJointFile &&
-                jointValuePoses.has(currentJointWorkingPath)
-            ) {
-                const fileJointValues = jointValuePoses.get(currentJointWorkingPath)!;
-                fileJointValues.delete(currentJointFile);
-            }
+            cancelPreview();
+            cameraPoses.delete(vscodeSettings.modelUri);
+            jointValuePoses.delete(vscodeSettings.modelUri);
             // 清空 mesh 缓存
             meshCache.clear();
             // 重置标志
             urdfStore.requireReload = false;
-            // Force the next response to reload even if the source is unchanged,
-            // while retaining the preview until that response parses successfully.
-            awaitingReload = true;
-            vscodeSettings.urdfText = "";
-
             // 请求新 URDF 内容
             vscode.postMessage({ type: "getNewURDF" });
         }

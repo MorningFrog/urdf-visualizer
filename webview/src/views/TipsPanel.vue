@@ -1,15 +1,15 @@
 <script setup lang="ts">
 import { computed, type Component } from "vue";
 
-import MouseDragIcon from "/public/icons/mouse-drag.svg";
-import MouseLeftDragIcon from "/public/icons/mouse-left-drag.svg";
-import MouseRightDragIcon from "/public/icons/mouse-right-drag.svg";
-import MouseClickIcon from "/public/icons/mouse-click.svg";
-import MouseDblclickIcon from "/public/icons/mouse-dblclick.svg";
-import MouseScrollDownIcon from "/public/icons/mouse-scroll-down.svg";
-import MouseScrollUpIcon from "/public/icons/mouse-scroll-up.svg";
-import KeyEnterIcon from "/public/icons/key-enter.svg";
-import KeyEscIcon from "/public/icons/key-esc.svg";
+import MouseDragIcon from "/public/icons/mouse-drag.svg?component";
+import MouseLeftDragIcon from "/public/icons/mouse-left-drag.svg?component";
+import MouseRightDragIcon from "/public/icons/mouse-right-drag.svg?component";
+import MouseClickIcon from "/public/icons/mouse-click.svg?component";
+import MouseDblclickIcon from "/public/icons/mouse-dblclick.svg?component";
+import MouseScrollDownIcon from "/public/icons/mouse-scroll-down.svg?component";
+import MouseScrollUpIcon from "/public/icons/mouse-scroll-up.svg?component";
+import KeyEnterIcon from "/public/icons/key-enter.svg?component";
+import KeyEscIcon from "/public/icons/key-esc.svg?component";
 
 import i18n from "@/stores/i18n";
 import {

@@ -1,5 +1,23 @@
 # Change Log
 
+## [5.3.0]
+
+**简体中文**
+
+- 快速保存、切换文件或手动刷新时，预览只应用最新请求。新模型解析失败时会提示出错的文件，并保留上一次有效的模型、标题、视角和关节状态。
+- 在多根工作区中，相对软件包路径按模型所属的工作区文件夹解析。位于不同目录的 URDF 即使文本相同，也能加载各自的网格和纹理。ROS 2 初始关节值取自位置状态接口。
+- 修正了凹多边形的面积测量，读数与画面中的三角形填充一致。静止场景停止重绘，同一模型内重复引用的网格共享一次加载，切换模型时释放已替换的 GPU 资源。
+- 中英文使用指南更新了操作实录，演示关节控制、碰撞几何体、多点坐标、连续线段测距、角度和凹多边形面积。
+- 更新构建和测试依赖，增加异步请求乱序回归测试和 Webview 类型检查。最低支持版本 VS Code 1.70 的冒烟测试会等待模型加载回执。
+
+**English**
+
+- Only the latest preview request takes effect after rapid saves, file switches or manual reloads. If the new model fails to parse, the error identifies the file and the last valid model keeps its title, camera view and joint state.
+- Relative package paths in multi-root workspaces resolve from the folder containing the model. Identical URDF files in different directories load their own meshes and textures. ROS 2 initial joint values come from the position state interface.
+- Concave polygon measurements use the same triangles for the area and the fill. Idle scenes stop redrawing, repeated mesh references share a load within each model, and replacing a model releases its GPU resources.
+- The English and Chinese guides include new recordings of joint controls, collision geometry, multiple coordinate labels, consecutive segment lengths, angles and concave areas.
+- Updated build and test dependencies, added regression tests for out-of-order requests and added Webview type checking. The smoke test on VS Code 1.70 waits for the viewer to acknowledge the loaded model.
+
 ## [5.2.2]
 
 修复 (感谢 @Mr-tooth, #34):
@@ -56,7 +74,7 @@ Added (thanks to @legalaspro):
 
 Added:
 
-- Support interia visualization, with settings `urdf-visualizer.default.showInertia` and `urdf-visualizer.default.showInertiaWhenHover`.
+- Support inertia visualization, with settings `urdf-visualizer.default.showInertia` and `urdf-visualizer.default.showInertiaWhenHover`.
 
   惯性可视化支持, 相关设置项为 `urdf-visualizer.default.showInertia` 和 `urdf-visualizer.default.showInertiaWhenHover`.  
 

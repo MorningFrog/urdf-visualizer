@@ -22,7 +22,7 @@ test('VS Code metadata writes are isolated in the packaged extension copy', asyn
         assert.deepEqual(fs.readFileSync(path.join(second.extensionDevelopmentPath, 'package.json')), original);
         assert.ok(fs.existsSync(path.join(first.extensionDevelopmentPath, 'dist/extension.js')));
         assert.ok(fs.existsSync(path.join(first.extensionDevelopmentPath, 'webview/dist/index.html')));
-        for (const excluded of ['node_modules', 'src', 'out', 'scripts']) {
+        for (const excluded of ['node_modules', 'src', 'out', 'scripts', '.docs', '.stfolder', '.stversions', '.stignore', '.stignore.shared']) {
             assert.equal(fs.existsSync(path.join(first.extensionDevelopmentPath, excluded)), false);
         }
     } finally {

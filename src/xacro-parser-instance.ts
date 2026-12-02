@@ -197,22 +197,6 @@ export function isNumber(str) {
 
 const MAX_LOAD_YAML_BYTES = 10 * 1024 * 1024;
 const PARENT_SCOPE = Symbol("parent");
-let loadYamlWorkspaceRootsForTests: string[] | null = null;
-let currentLoadYamlBasePath: string | null = null;
-
-export function setLoadYamlWorkspaceRootsForTests(
-    workspaceRoots: string[] | null
-) {
-    loadYamlWorkspaceRootsForTests = workspaceRoots;
-}
-
-function getLoadYamlWorkspaceRoots(): string[] {
-    return loadYamlWorkspaceRootsForTests ??
-        (vscode.workspace.workspaceFolders ?? []).map(
-            (folder) => folder.uri.fsPath
-        );
-}
-
 function normalizeForPlatform(filePath: string): string {
     return process.platform === "win32" ? filePath.toLowerCase() : filePath;
 }
@@ -231,18 +215,16 @@ function isPathInside(parentPath: string, childPath: string): boolean {
     );
 }
 
-function resolveLoadYamlPath(filePath: string): string {
+function resolveLoadYamlPath(filePath: string, basePath: string, roots: readonly string[]): string {
     if (typeof filePath !== "string" || filePath.trim() === "") {
         throw new Error("xacro.load_yaml() requires a non-empty file path.");
     }
 
-    const workspaceRoots = getLoadYamlWorkspaceRoots().map((root) =>
-        fs.realpathSync.native(root)
-    );
+    const workspaceRoots = roots.filter(root => fs.existsSync(root)).map(root => fs.realpathSync.native(root));
 
     if (workspaceRoots.length === 0) {
         throw new Error(
-            "xacro.load_yaml() is disabled because no VS Code workspace is open."
+            "xacro.load_yaml() requires a workspace folder on the extension host filesystem."
         );
     }
 
@@ -251,7 +233,6 @@ function resolveLoadYamlPath(filePath: string): string {
         normalizedPath = fileURLToPath(normalizedPath);
     }
 
-    const basePath = currentLoadYamlBasePath ?? xacroParser.workingPath ?? "";
     const absolutePath = path.isAbsolute(normalizedPath)
         ? normalizedPath
         : path.resolve(basePath, normalizedPath);
@@ -354,7 +335,11 @@ function isAbsoluteLike(filePath: string): boolean {
 }
 
 function resolveRelativeFile(basePath: string, filePath: string): string {
-    return isAbsoluteLike(filePath) ? filePath : path.resolve(basePath, filePath);
+    if (isAbsoluteLike(filePath) || /^[a-z][\w+.-]*:\/\//i.test(filePath)) return filePath;
+    if (/^[a-z][\w+.-]*:\/\//i.test(basePath)) {
+        return vscode.Uri.joinPath(vscode.Uri.parse(basePath), filePath).toString();
+    }
+    return path.resolve(basePath, filePath);
 }
 
 function stripTrailingSeparators(filePath: string): string {
@@ -1054,15 +1039,16 @@ function evaluateExpression(
         normalizeExponentOperator(expressionWithSubstitutions)
     );
     const cleanExpression = normalizeExpression(expressionWithAccessors);
-    const previousBasePath = currentLoadYamlBasePath;
-    currentLoadYamlBasePath = basePath;
+    const parser = runtime.parser.expressionParser;
+    const previousBasePath = parser.basePath;
+    parser.basePath = basePath;
     try {
         return runtime.parser.expressionParser.evaluate(
             cleanExpression,
             createScopedValues(properties, stack) as any
         );
     } finally {
-        currentLoadYamlBasePath = previousBasePath;
+        parser.basePath = previousBasePath;
     }
 }
 
@@ -1136,8 +1122,10 @@ function normalizeExponentOperator(expression: string): string {
 }
 
 class ExpressionParser extends Parser {
-    constructor(...args) {
-        super(...args);
+    basePath = "";
+
+    constructor(public yamlRoots: readonly string[]) {
+        super();
 
         const parser = this;
         parser.unaryOps = {
@@ -1361,7 +1349,7 @@ class ExpressionParser extends Parser {
             // xacro.load_yaml(path) — Python xacro builtin. See the rewrite in
             // normalizeExponentOperator() that converts `xacro.load_yaml(` to `load_yaml(`.
             load_yaml: (filePath: string) =>
-                yaml.load(fs.readFileSync(resolveLoadYamlPath(filePath), "utf8"), {
+                yaml.load(fs.readFileSync(resolveLoadYamlPath(filePath, parser.basePath, parser.yamlRoots), "utf8"), {
                     maxDepth: 100,
                     maxTotalMergeKeys: 10000,
                 }),
@@ -1837,27 +1825,15 @@ async function parseXacroCompat(this: any, data: string) {
     return processXacro(content, globalProperties, globalMacros, workingPath);
 }
 
-// The upstream types describe a browser DOM; this instance uses xmldom.
-const xacroParser = new XacroParser() as unknown as Omit<XacroParser, "parse"> & {
-    parse(data: string): Promise<XmlDocument>;
-};
-
-// @ts-ignore
-xacroParser.parse = parseXacroCompat.bind(xacroParser);
-
-// Keep macro-local xacro properties scoped locally. The compat parser resolves
-// lazy values through the same substitution pipeline used for normal attributes.
-// @ts-ignore
-xacroParser.localProperties = true;
-
-// 在 xacroParser 中使用自定义的表达式解析器
-// @ts-ignore
-xacroParser.expressionParser = new ExpressionParser();
-
-// 在 xacroParser 中使用 fs 读取文件内容
-// @ts-ignore
-xacroParser.getFileContents = (filePath: string) => {
-    return fs.readFileSync(filePath, { encoding: "utf8" });
-};
-
-export { xacroParser };
+export function createXacroParser(yamlRoots: readonly string[] = []) {
+    // The upstream types describe a browser DOM. The compatibility parser uses xmldom.
+    const parser = new XacroParser() as unknown as Omit<XacroParser, "parse"> & {
+        parse(data: string): Promise<XmlDocument>;
+        expressionParser: ExpressionParser;
+    };
+    parser.parse = parseXacroCompat.bind(parser);
+    parser.localProperties = true;
+    parser.expressionParser = new ExpressionParser(yamlRoots);
+    parser.getFileContents = filePath => fs.promises.readFile(filePath, "utf8");
+    return parser;
+}

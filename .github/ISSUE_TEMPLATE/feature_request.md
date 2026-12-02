@@ -1,20 +1,15 @@
 ---
 name: Feature request
-about: Suggest an idea for this project
+about: Suggest an improvement to the model preview or editing workflow
 title: "[Feature request] "
 labels: enhancement
 assignees: ''
-
 ---
 
-**Is your feature request related to a problem? Please describe.**
-A clear and concise description of what the problem is. Ex. I'm always frustrated when [...]
+## What are you trying to do?
 
-**Describe the solution you'd like**
-A clear and concise description of what you want to happen.
+Describe the task and where the current workflow gets in the way. A small model, screenshot or concrete example can help illustrate it.
 
-**Describe alternatives you've considered**
-A clear and concise description of any alternative solutions or features you've considered.
+## What would you like to happen?
 
-**Additional context**
-Add any other context or screenshots about the feature request here.
+Describe the action you would take and the result you expect in the preview or editor. If you already use a workaround, mention how the proposed change would improve it.

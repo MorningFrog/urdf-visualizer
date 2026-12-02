@@ -4,7 +4,8 @@ import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 import { DOMImplementation, XMLSerializer } from "@xmldom/xmldom";
-import { xacroParser, setLoadYamlWorkspaceRootsForTests } from "../xacro-parser-instance";
+import { createXacroParser } from "../xacro-parser-instance";
+const xacroParser = createXacroParser();
 
 suite("Parser security", () => {
     test("rejects malformed XML instead of recovering a partial model", async () => {
@@ -65,7 +66,7 @@ suite("Parser security", () => {
         const previousPath = xacroParser.workingPath;
         fs.writeFileSync(path.join(directory, "config.yaml"),
             'base: &base {joint: 2}\ncfg: {<<: *base, positions: [1, 3], label: arm}\n');
-        setLoadYamlWorkspaceRootsForTests([directory]);
+        xacroParser.expressionParser.yamlRoots = [directory];
         xacroParser.workingPath = directory;
         const parse = (expression: string) => xacroParser.parse(`<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
             <xacro:property name="data" value="\${xacro.load_yaml('config.yaml')}"/>
@@ -82,7 +83,7 @@ suite("Parser security", () => {
             }
         } finally {
             xacroParser.workingPath = previousPath;
-            setLoadYamlWorkspaceRootsForTests(null);
+            xacroParser.expressionParser.yamlRoots = [];
             fs.rmSync(directory, { recursive: true, force: true });
         }
     });

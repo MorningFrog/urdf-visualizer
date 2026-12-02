@@ -1,3 +1,5 @@
+import type { Vector3 } from "three";
+import { surfaceArea, triangulatePolygon } from "./polygon";
 import { LengthUnit, AngleUnit } from "./units";
 import { measureSettings } from "@/stores/measure-settings";
 import { visualSettings } from "@/stores/visual-settings";
@@ -24,7 +26,7 @@ export function getLengthUnitMultiplier() {
  * @param dir2 边2方向向量
  * @returns 角度值/弧度值(0-180度或0-pi弧度)
  */
-export function calculateAngle(dir0: THREE.Vector3, dir2: THREE.Vector3) {
+export function calculateAngle(dir0: Vector3, dir2: Vector3) {
     // 计算夹角(弧度)
     const angleRad = dir0.angleTo(dir2);
     if (visualSettings.angleUnit === AngleUnit.Radians) {
@@ -43,9 +45,9 @@ export function calculateAngle(dir0: THREE.Vector3, dir2: THREE.Vector3) {
  * 例如: [dir0, dir1, dir2], 其中dir0是起点到控制点的方向, dir1是角平分线方向, dir2是控制点到终点的方向.
  */
 export function getAngleBisector(
-    startPoint: THREE.Vector3,
-    middlePoint: THREE.Vector3,
-    endPoint: THREE.Vector3
+    startPoint: Vector3,
+    middlePoint: Vector3,
+    endPoint: Vector3
 ) {
     // 获取两个边向量
     const dir0 = startPoint.clone().sub(middlePoint).normalize();
@@ -55,26 +57,8 @@ export function getAngleBisector(
     return [dir0, dir1, dir2];
 }
 
-/**
- * 计算多边形面积(三角形分割法)
- * TODO: 对于凹多边形需要更复杂的算法
- * @param points 顶点数组
- * @returns 面积值(根据 lengthUnit 确定单位)
- */
-export function calculateArea(points: THREE.Vector3[]) {
-    let area = 0;
-    // 将多边形分割为多个三角形计算
-    for (let i = 0, j = 1, k = 2; k < points.length; j++, k++) {
-        const a = points[i].distanceTo(points[j]);
-        const b = points[j].distanceTo(points[k]);
-        const c = points[k].distanceTo(points[i]);
-        // 海伦公式计算三角形面积
-        const p = (a + b + c) / 2;
-        area += Math.sqrt(p * (p - a) * (p - b) * (p - c));
-    }
-    // 单位转换
-    const multiplier = getLengthUnitMultiplier();
-    return area * multiplier * multiplier;
+export function calculateArea(points: Vector3[]) {
+    return surfaceArea(points, triangulatePolygon(points)) * getLengthUnitMultiplier() ** 2;
 }
 
 /**
@@ -102,7 +86,8 @@ export function measureNumberToString(num: number): string {
             return num.toFixed(precision - Math.floor(log10) - 1);
         } else {
             // 小于 1 的数值
-            return num.toFixed(precision + Math.ceil(-log10) - 1);
+            const places = precision + Math.ceil(-log10) - 1;
+            return places <= 100 ? num.toFixed(places) : num.toExponential(precision - 1);
         }
     }
 

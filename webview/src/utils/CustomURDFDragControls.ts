@@ -1,6 +1,5 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-// @ts-ignore
 import { PointerURDFDragControls } from "urdf-loader/src/URDFDragControls";
 import type {
     URDFJoint,
@@ -42,7 +41,7 @@ function findVisibleIntersection(intersections: THREE.Intersection[]): {
         }
 
         let tempIsVisible = true;
-        let tempLink = link;
+        let tempLink: URDFLink | null = link;
         while (tempLink) {
             if (tempIsVisible) {
                 ({ link: tempLink, isVisible: tempIsVisible } = findNearestLink(
@@ -61,7 +60,7 @@ function findVisibleIntersection(intersections: THREE.Intersection[]): {
 }
 
 /** 找到最近的 Joint (向上搜索) */
-function findNearestJoint(child: THREE.Mesh): URDFJoint | null {
+function findNearestJoint(child: THREE.Object3D): URDFJoint | null {
     let curr: any = child;
     while (curr) {
         if (isJoint(curr)) {
@@ -108,9 +107,7 @@ function findNearestLink(child: any): {
 }
 
 export class CustomURDFDragControls extends PointerURDFDragControls {
-    private label: HTMLDivElement;
     private controls: OrbitControls;
-    private camera: THREE.Camera;
     public enabled: boolean = true; // 控制是否启用拖拽
 
     constructor(
@@ -121,7 +118,6 @@ export class CustomURDFDragControls extends PointerURDFDragControls {
     ) {
         super(scene, camera, rendererDom);
 
-        this.camera = camera;
         this.controls = controls;
         this.enabled = true; // 默认启用
     }
@@ -166,11 +162,11 @@ export class CustomURDFDragControls extends PointerURDFDragControls {
             currHoveredJoint !== null || currHoveredLink !== null;
     }
 
-    setGrabbed(grabbed) {
+    setGrabbed(grabbed: boolean) {
         const { manipulating } = this;
 
         if (grabbed) {
-            if (manipulating !== null || urdfStore.hoveredJointName === null) {
+            if (manipulating !== null || urdfStore.hoveredJointName === null || !urdfStore.robot) {
                 return;
             }
 

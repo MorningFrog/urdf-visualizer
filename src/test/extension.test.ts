@@ -14,27 +14,21 @@ class XMLSerializer extends XmldomXMLSerializer {
         return super.serializeToString(node, { requireWellFormed: true });
     }
 }
-import {
-  extractMissingPackageFromErrorMessage,
-  extractPackageNamesFromUrdf,
-  findMissingPackagesInUrdf,
-} from "../extension-utils";
-import {
-    setLoadYamlWorkspaceRootsForTests,
-    xacroParser,
-} from "../xacro-parser-instance";
+import { createXacroParser } from "../xacro-parser-instance";
+import { preparePreview } from "../prepare-preview";
+const xacroParser = createXacroParser();
 // import * as myExtension from '../../extension';
 
 async function withTemporaryWorkspaceFolder<T>(
     folderPath: string,
     run: () => Promise<T>
 ): Promise<T> {
-    setLoadYamlWorkspaceRootsForTests([folderPath]);
+    xacroParser.expressionParser.yamlRoots = [folderPath];
 
     try {
         return await run();
     } finally {
-        setLoadYamlWorkspaceRootsForTests(null);
+        xacroParser.expressionParser.yamlRoots = [];
     }
 }
 
@@ -550,7 +544,7 @@ suite("Extension Test Suite", () => {
   </link>
 </robot>`;
 
-        assert.deepStrictEqual(extractPackageNamesFromUrdf(urdfText), [
+        assert.deepStrictEqual(preparePreview(urdfText, vscode.Uri.file("/workspace"), new Map(), uri => uri).missingPackages, [
             "ur_robot",
             "gripper_pkg",
         ]);
@@ -576,19 +570,11 @@ suite("Extension Test Suite", () => {
 </robot>`;
 
         assert.deepStrictEqual(
-            findMissingPackagesInUrdf(urdfText, {
-                ur_robot: "/workspace/src/ur_robot",
-            }),
+            preparePreview(urdfText, vscode.Uri.file("/workspace"), new Map([
+                ["ur_robot", vscode.Uri.file("/workspace/src/ur_robot")],
+            ]), uri => uri).missingPackages,
             ["gripper_pkg"]
         );
     });
 
-    test("extracts missing package name from URDFLoader error message", () => {
-        assert.strictEqual(
-            extractMissingPackageFromErrorMessage(
-                "URDFLoader : ur_robot not found in provided package list."
-            ),
-            "ur_robot"
-        );
-    });
 });

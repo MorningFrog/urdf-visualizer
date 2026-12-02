@@ -6,7 +6,7 @@
         "type": "git",
         "url": "https://github.com/MorningFrog/urdf-visualizer"
     },
-    "version": "5.2.2",
+    "version": "5.3.0",
     "publisher": "morningfrog",
     "engines": {
         "vscode": "^1.70.0"
@@ -43,6 +43,10 @@
             "title": "%extension.configuration.title%",
             "properties": {
                 "urdf-visualizer.packages": {
+                    "scope": "resource",
+                    "additionalProperties": {
+                        "type": "string"
+                    },
                     "type": "object",
                     "default": {},
                     "description": "%extension.configuration.packages.description%"
@@ -230,6 +234,7 @@
     },
     "scripts": {
         "webview:install": "npm install --prefix webview",
+        "webview:typecheck": "npm run typecheck --prefix webview",
         "webview:build": "npm run build --prefix webview",
         "webview:watch": "npm run build:watch --prefix webview",
         "webview:dev": "npm run dev --prefix webview",
@@ -239,7 +244,7 @@
         "package": "webpack --mode production --devtool hidden-source-map",
         "compile-tests": "tsc -p . --outDir out",
         "watch-tests": "tsc -p . -w --outDir out",
-        "pretest": "npm run webview:build && npm run compile-tests && npm run compile && npm run lint",
+        "pretest": "npm run webview:typecheck && npm run compile-tests && npm run compile && npm run lint",
         "lint": "eslint \"src/**/*.ts\"",
         "test": "vscode-test",
         "vscode:prepublish": "npm run webview:build && npm run package",
@@ -295,7 +300,12 @@
     },
     "overrides": {
         "@vscode/test-cli": {
-            "mocha": "^12.0.1"
+            "mocha": "^12.0.1",
+            "glob": "^14.0.7",
+            "minimatch": "^11.0.10"
+        },
+        "@vscode/vsce": {
+            "minimatch": "^11.0.10"
         }
     }
 }

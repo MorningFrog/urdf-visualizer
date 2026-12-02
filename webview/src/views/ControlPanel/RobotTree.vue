@@ -1,19 +1,11 @@
 <script setup lang="ts">
-import { computed, defineComponent, ref, watch } from 'vue';
-
-import type {
-  URDFRobot,
-  URDFJoint,
-  URDFVisual,
-  URDFLink,
-  URDFCollider,
-} from "urdf-loader";
+import { computed, ref } from 'vue';
 
 import i18n from '@/stores/i18n';
 import InvisibleIcon from '/public/icons/invisible.svg';
 import VisibleIcon from '/public/icons/visible.svg';
 import HintIcon from '/public/icons/hint.svg';
-import { urdfStore, setLinkVisibility, setLinkMeshVisibility } from '@/stores/urdf-store';
+import { urdfStore, setLinkMeshVisibility } from '@/stores/urdf-store';
 
 import TreeNodeComponent from './tree-node-component/TreeNodeComponent.vue';
 
@@ -22,29 +14,6 @@ const flatLinkNames = computed(() => Object.keys(urdfStore.linkVisibility).sort(
 
 // View mode toggle: tree (default) or flat list (RViz-style).
 const flatView = ref(false);
-
-// Two model maps, one per view mode. Each row's v-model binds to the model
-// that corresponds to its view, so the setter (cascading vs single-link)
-// is encoded right there in the binding.
-const linkVisibilityModels = ref<Record<string, typeof computed<boolean>>>({});
-const flatLinkVisibilityModels = ref<Record<string, typeof computed<boolean>>>({});
-
-watch(() => urdfStore.linkVisibility, (newLinkVisibility) => {
-  const cascading: Record<string, typeof computed<boolean>> = {};
-  const single: Record<string, typeof computed<boolean>> = {};
-  for (const link_name in newLinkVisibility) {
-    cascading[link_name] = computed<boolean>({
-      get: () => urdfStore.linkVisibility[link_name] ?? true,
-      set: (val) => setLinkVisibility(link_name, val),
-    });
-    single[link_name] = computed<boolean>({
-      get: () => urdfStore.linkVisibility[link_name] ?? true,
-      set: (val) => setLinkMeshVisibility(link_name, val),
-    });
-  }
-  linkVisibilityModels.value = cascading;
-  flatLinkVisibilityModels.value = single;
-}, { immediate: true });
 
 /** 是否有隐藏的 link */
 const hasHiddenLinks = computed(() => {
@@ -57,7 +26,7 @@ const hasHiddenLinks = computed(() => {
 const toggleAllLinksVisibility = () => {
   const shouldShowAll = hasHiddenLinks.value;
   for (const link_name in urdfStore.linkVisibility) {
-    setLinkVisibility(link_name, shouldShowAll);
+    setLinkMeshVisibility(link_name, shouldShowAll);
   }
 };
 </script>
@@ -113,7 +82,7 @@ const toggleAllLinksVisibility = () => {
 
         <!-- Tree view (kinematic hierarchy) -->
         <ul v-if="!flatView && urdfStore.linkTree" class="du-menu bg-transparent w-full p-0">
-          <TreeNodeComponent :node="urdfStore.linkTree" :models="linkVisibilityModels" :key="urdfStore.linkTree.name" />
+          <TreeNodeComponent :node="urdfStore.linkTree" :key="urdfStore.linkTree.name" />
         </ul>
 
         <!-- Flat list (RViz-style) — same row design as TreeNodeComponent -->
@@ -124,7 +93,7 @@ const toggleAllLinksVisibility = () => {
               @mouseleave="urdfStore.hoveredLinkName = null">
               <span :class="{ 'link-hovered': urdfStore.hoveredLinkName === name }">{{ name }}</span>
               <label class="du-toggle du-toggle-sm text-primary bg-transparent">
-                <input type="checkbox" v-model="flatLinkVisibilityModels[name]" />
+                <input type="checkbox" :checked="urdfStore.linkVisibility[name]" @change="setLinkMeshVisibility(name, ($event.target as HTMLInputElement).checked)" />
                 <InvisibleIcon aria-label="disabled" class="w-4 h-4" />
                 <VisibleIcon aria-label="enabled" class="w-4 h-4" />
               </label>

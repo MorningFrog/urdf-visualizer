@@ -12,12 +12,13 @@ exports.run = async function () {
     await extension.activate();
     assert.ok(extension.isActive, 'Packaged extension entry point activates');
 
-    const { xacroParser, setLoadYamlWorkspaceRootsForTests } = require('../out/xacro-parser-instance');
+    const { createXacroParser } = require('../out/xacro-parser-instance');
+    const xacroParser = createXacroParser();
     const { XMLSerializer } = require('@xmldom/xmldom');
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'urdf-smoke-model-'));
     const previousPath = xacroParser.workingPath;
     try {
-        setLoadYamlWorkspaceRootsForTests([directory]);
+        xacroParser.expressionParser.yamlRoots = [directory];
         xacroParser.workingPath = directory;
         fs.writeFileSync(path.join(directory, 'config.yaml'), 'joint: 2\n');
         const xacro = '<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="smoke">' +
@@ -28,20 +29,20 @@ exports.run = async function () {
         await assert.rejects(() => xacroParser.parse('<robot><link></robot>'));
         // Exercise the shipped command and Webview creation using ordinary URDF.
         const filename = path.join(directory, 'smoke.urdf');
-        fs.writeFileSync(filename, '<robot name="smoke"><link name="base"><visual><geometry><box size="1 1 1"/></geometry></visual></link></robot>');
+        fs.writeFileSync(filename, '<?xml version="1.0"?><robot name="smoke"><link name="base"><visual><geometry><box size="1 1 1"/></geometry></visual></link></robot>');
         await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(filename));
         await vscode.commands.executeCommand('urdf-visualizer.previewURDFXacro');
         const hasPreview = () => vscode.window.tabGroups.all.some(group => group.tabs.some(tab =>
-            tab.input instanceof vscode.TabInputWebview));
-        const deadline = Date.now() + 5000;
+            tab.input instanceof vscode.TabInputWebview && tab.label === "smoke.urdf Preview"));
+        const deadline = Date.now() + 20000;
         while (!hasPreview() && Date.now() < deadline) {
             await new Promise(resolve => setTimeout(resolve, 50));
         }
-        assert.ok(hasPreview(), 'Preview Webview was created');
+        assert.ok(hasPreview(), 'The packaged Webview committed the model and acknowledged its title');
         console.log(`URDF smoke passed on VS Code ${vscode.version}, Node ${process.versions.node}`);
     } finally {
         xacroParser.workingPath = previousPath;
-        setLoadYamlWorkspaceRootsForTests(null);
+        xacroParser.expressionParser.yamlRoots = [];
         await vscode.commands.executeCommand('workbench.action.closeAllEditors');
         fs.rmSync(directory, { recursive: true, force: true });
     }

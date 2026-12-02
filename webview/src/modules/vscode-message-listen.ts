@@ -1,3 +1,4 @@
+import { beginPreview, receivePreview } from "@/stores/preview";
 import { createApp, type App as VueApp } from "vue";
 import FloatingVue from "floating-vue";
 import Vue3ColorPicker from "vue3-colorpicker";
@@ -26,18 +27,6 @@ function assignDefined<T extends object>(
     });
 }
 
-// 重写 console.error
-// 保存原始的 console.error
-const originalConsoleError = console.error;
-console.error = function (...args) {
-    vscode.postMessage({
-        type: "error",
-        message: args.join(" "),
-    });
-
-    originalConsoleError.apply(console, args); // 继续调用原始的 console.error 输出到控制台
-};
-
 // 监听来自 vscode 的消息
 window.addEventListener("message", (event) => {
     const message = event.data;
@@ -64,38 +53,8 @@ window.addEventListener("message", (event) => {
             showInertiaWhenHover: message.showInertiaWhenHover,
         });
     }
-    if (message.type === "urdf" || message.type === "init") {
-        if (message.uriPrefix) {
-            let uriPrefix: string = message.uriPrefix;
-            // 去除末尾的 `/`
-            if (message.uriPrefix.endsWith("/")) {
-                uriPrefix = message.uriPrefix.slice(0, -1);
-            }
-            vscodeSettings.uriPrefix = "https://" + uriPrefix;
-        }
-        if (message.packages) {
-            vscodeSettings.packages = message.packages;
-        }
-        if (message.workingPath) {
-            if (message.workingPath.endsWith("/")) {
-                vscodeSettings.workingPath = message.workingPath;
-            } else {
-                vscodeSettings.workingPath = message.workingPath + "/";
-            }
-        }
-        if (message.filename) {
-            vscodeSettings.filename = message.filename;
-        }
-        if (message.reset_camera && message.reset_camera === true) {
-            vscodeSettings.requireResetCamera = true;
-        }
-        if (message.urdfText) {
-            vscodeSettings.urdfText = message.urdfText;
-        }
-        if (message.initialJointValues) {
-            vscodeSettings.initialJointValues = message.initialJointValues;
-        }
-    }
+    if (message.type === "previewStart") beginPreview(message.requestId);
+    if (message.type === "urdf") receivePreview(message);
 
     // 延迟创建 Vue 应用, 确保设置已应用
     if (message.type === "init") {

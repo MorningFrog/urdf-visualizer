@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
 import i18n from '@/stores/i18n';
 import HintIcon from '/public/icons/hint.svg';
 import { urdfStore, setJointValue } from '@/stores/urdf-store';
@@ -21,19 +20,6 @@ function jointTypeBadgeClass(_jointType: JointType) {
       return '';
   }
 }
-
-// Create computed models for all joints for v-model compatibility
-const jointValueModels = ref<Record<string, typeof computed<number>>>({});
-watch(() => urdfStore.jointTypes, (newJointTypes) => {
-  const models: Record<string, typeof computed<number>> = {};
-  for (const joint_name in newJointTypes) {
-    models[joint_name] = computed<number>({
-      get: () => urdfStore.jointValues[joint_name] ?? 0,
-      set: (val) => setJointValue(joint_name, val),
-    });
-  }
-  jointValueModels.value = models;
-}, { immediate: true });
 
 const onRandomizeJointsClick = () => {
   for (const [joint_name, joint_type] of Object.entries(urdfStore.jointTypes)) {
@@ -105,8 +91,9 @@ const onResetJointsClick = () => {
             <div v-if="isDraggableJoint(joint_type)" class="w-full -mt-1!">
               <!-- 滑块 -->
               <input type="range" :min="urdfStore.jointLimitMin[joint_name]!"
-                :max="urdfStore.jointLimitMax[joint_name]!" step="0.001" v-model.number="jointValueModels[joint_name]"
-                @dblclick="jointValueModels[joint_name] = 0.0"
+                :max="urdfStore.jointLimitMax[joint_name]!" step="0.001" :value="urdfStore.jointValues[joint_name]"
+                @input="setJointValue(joint_name, ($event.target as HTMLInputElement).valueAsNumber)"
+                @dblclick="setJointValue(joint_name, 0)"
                 class="du-range du-range-xs du-range-primary [--du-range-fill:0]"
                 @mouseenter="urdfStore.hoveredJointName = joint_name" @mouseleave="urdfStore.hoveredJointName = null"
                 :class="urdfStore.hoveredJointName === joint_name

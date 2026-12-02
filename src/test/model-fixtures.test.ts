@@ -1,8 +1,10 @@
 import * as assert from "assert";
 import * as fs from "fs";
 import * as path from "path";
-import { XMLSerializer } from "@xmldom/xmldom";
-import { xacroParser, setLoadYamlWorkspaceRootsForTests } from "../xacro-parser-instance";
+import { Uri } from "vscode";
+import { preparePreview } from "../prepare-preview";
+import { createXacroParser } from "../xacro-parser-instance";
+const xacroParser = createXacroParser();
 
 // Optional external model collection; CI's self-contained cases live in the
 // other test suites. Never modify the user's fixture files or workspace settings.
@@ -46,8 +48,8 @@ if (fixtureRoot) {
             try {
                 for (const filename of files) {
                     const relative = path.relative(root, filename).split(path.sep).join("/");
-                    setLoadYamlWorkspaceRootsForTests([relative.startsWith("xacro/regression_cases/")
-                        ? path.join(root, "xacro/regression_cases/workspace_root") : root]);
+                    xacroParser.expressionParser.yamlRoots = [relative.startsWith("xacro/regression_cases/")
+                        ? path.join(root, "xacro/regression_cases/workspace_root") : root];
                     xacroParser.workingPath = path.dirname(filename);
                     xacroParser.arguments = {};
                     xacroParser.rospackCommands = { find: (name: string) => {
@@ -63,14 +65,15 @@ if (fixtureRoot) {
                     } else {
                         const doc = await parse();
                         assert.equal(doc.documentElement?.tagName, "robot", relative);
-                        assert.ok(new XMLSerializer().serializeToString(doc, { requireWellFormed: true }), relative);
+                        const roots = new Map(Object.entries(packages).map(([name, dir]) => [name, Uri.file(dir)]));
+                        assert.ok(preparePreview(doc, Uri.file(path.dirname(filename)), roots, uri => uri).urdfText, relative);
                         parsed++;
                     }
                 }
                 console.log(`External fixtures: ${parsed} parsed, ${rejected} expected rejections`);
             } finally {
                 Object.assign(xacroParser, previous);
-                setLoadYamlWorkspaceRootsForTests(null);
+                xacroParser.expressionParser.yamlRoots = [];
             }
         });
     });

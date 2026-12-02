@@ -5,6 +5,9 @@ import type { URDFCollider, URDFRobot, URDFVisual } from "urdf-loader/src/URDFCl
 /** Parse MuJoCo-style capsules with a cylindrical core along the URDF Z axis. */
 export function parseUrdfWithCapsules(loader: URDFLoader, text: string): URDFRobot {
     const document = new DOMParser().parseFromString(text, "text/xml");
+    if (document.documentElement.tagName !== "robot") {
+        throw new Error(document.querySelector("parsererror")?.textContent ?? "Expected a <robot> root element.");
+    }
     const replacements = new Map<Element, { capsule: Element; radius: number; length: number }>();
     for (const capsule of document.querySelectorAll(":root > link > :is(visual, collision) > geometry > capsule")) {
         const kind = capsule.parentElement?.parentElement?.tagName;
@@ -26,6 +29,7 @@ export function parseUrdfWithCapsules(loader: URDFLoader, text: string): URDFRob
     }
     try {
         const robot = loader.parse(document);
+        if (!replacements.size) return robot;
         robot.traverse((object: Object3D) => {
             if (!("isURDFVisual" in object) && !("isURDFCollider" in object)) return;
             const shape = (object as URDFVisual | URDFCollider).urdfNode?.querySelector(":scope > geometry > cylinder");

@@ -1,31 +1,24 @@
 ---
 name: Bug report
-about: Create a report to help us improve
+about: Report a problem with previewing or inspecting a model
 title: "[Bug report] "
 labels: bug
 assignees: ''
-
 ---
 
-**Describe the bug**
-A clear and concise description of what the bug is.
+## What happened?
 
-**To Reproduce**
-Steps to reproduce the behavior:
-1. Go to '...'
-2. Click on '....'
-3. Scroll down to '....'
-4. See error
+Describe what you expected to see and what appeared in the preview. Include the exact error message, if any.
 
-**Expected behavior**
-A clear and concise description of what you expected to happen.
+## How can we reproduce it?
 
-**Screenshots**
-If applicable, add screenshots to help explain your problem.
+Which file did you open first? List the actions that trigger the problem, such as saving an included Xacro, switching editors, refreshing or selecting measurement points.
 
-**Environment (please complete the following information):**
- - OS: [e.g. Ubuntu 22.04]
- - URDF Visualizer Version: [e.g. 4.6.0]
+If possible, attach a minimal URDF or Xacro and the assets needed to preview it. For a path issue, include the relevant folder layout, mesh reference and `urdf-visualizer.packages` mapping. A screenshot can help show a rendering or measurement issue.
 
-**Additional context**
-Add any other context about the problem here.
+## Environment
+
+- URDF Visualizer version:
+- VS Code version:
+- Operating system:
+- Workspace setup (local or remote, single folder or multi-root):

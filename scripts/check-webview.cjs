@@ -66,16 +66,27 @@ async function main() {
             const filename = name === 'texture.glb' && process.env.URDF_VISUALIZER_FIXTURES
                 ? path.join(process.env.URDF_VISUALIZER_FIXTURES, 'glb_texture/arml7.glb')
                 : path.join(__dirname, 'fixtures', name === 'delayed.stl' ? 'triangle.stl' : path.basename(name));
-            await route.fulfill({ body: fs.readFileSync(filename), headers: { 'access-control-allow-origin': '*' } });
+            const body = name === 'right/triangle.stl'
+                ? fs.readFileSync(filename, 'utf8').replace('vertex 1 0 0', 'vertex 2 0 0')
+                : fs.readFileSync(filename);
+            await route.fulfill({ body, headers: { 'access-control-allow-origin': '*' } });
         });
         await page.goto(server.resolvedUrls.local[0]);
         await page.waitForFunction(() => window.vscodeMessages.some(m => m.type === 'webviewReady'), null, { polling: 100 });
         await page.evaluate(async () => { window.bridge = await import('/__test_bridge'); });
         const i18n = JSON.parse(fs.readFileSync(path.join(root, 'package.nls.json'), 'utf8'));
-        await page.evaluate(i18n => window.postMessage({
-            type: 'init', urdfText: '<robot name="initial"><link name="base_link"><visual><geometry><capsule radius="-1" length="0.4"/></geometry></visual></link></robot>',
-            filename: 'initial.urdf', workingPath: '', uriPrefix: 'models.test', packages: {}, i18n,
-        }, '*'), i18n);
+        await page.evaluate(i18n => window.postMessage({ type: 'init', i18n }, '*'), i18n);
+        let requestId = 0;
+        async function sendModel(urdfText, filename, directory = 'file:///workspace') {
+            const model = { type: 'urdf', requestId: ++requestId, urdfText, filename,
+                modelUri: directory + '/' + filename, initialJointValues: {}, reset_camera: true };
+            await page.evaluate(model => {
+                window.postMessage({ type: 'previewStart', requestId: model.requestId }, '*');
+                window.postMessage(model, '*');
+            }, model);
+            return model.requestId;
+        }
+        await sendModel('<robot name="initial"><link name="base_link"><visual><geometry><capsule radius="-1" length="0.4"/></geometry></visual></link></robot>', 'initial.urdf');
         await page.waitForFunction(() => window.vscodeMessages.some(m => m.type === 'error'), null, { polling: 100 });
         const initialFailure = await page.evaluate(() => ({
             robot: window.bridge.urdfStore.robot,
@@ -88,10 +99,7 @@ async function main() {
         let serial = 0;
         async function load(body, meshCount) {
             const name = `browser_${++serial}`;
-            await page.evaluate(({ name, body }) => window.postMessage({
-                type: 'urdf', urdfText: `<robot name="${name}">${body}</robot>`,
-                filename: `${name}.urdf`, workingPath: '', reset_camera: true,
-            }, '*'), { name, body });
+            await sendModel(`<robot name="${name}">${body}</robot>`, `${name}.urdf`);
             await page.waitForFunction(({ name, meshCount }) => {
                 const robot = window.bridge.urdfStore.robot;
                 let count = 0;
@@ -100,7 +108,7 @@ async function main() {
             }, { name, meshCount }, { polling: 100 });
             await page.waitForTimeout(200);
         }
-        const visual = (name, mesh, color, opacity = 1) => `<visual name="${name}"><geometry><mesh filename="${mesh}"/></geometry><material name="${name}"><color rgba="${color} ${opacity}"/></material></visual>`;
+        const visual = (name, mesh, color, opacity = 1) => `<visual name="${name}"><geometry><mesh filename="https://models.test/${mesh}"/></geometry><material name="${name}"><color rgba="${color} ${opacity}"/></material></visual>`;
         const stlBody = `<link name="base_link">${visual('red', 'triangle.stl', '1 0 0', 0.4)}${visual('blue', 'triangle.stl', '0 0 1')}</link>`;
         async function material(name) {
             return page.evaluate(name => {
@@ -219,10 +227,7 @@ async function main() {
                 await page.waitForFunction(() => window.vscodeMessages.some(m => m.type === 'getNewURDF'), null, { polling: 100 });
                 assert.equal(await page.evaluate(() => window.bridge.urdfStore.robot.uuid), before.uuid);
             }
-            await page.evaluate(attributes => window.postMessage({
-                type: 'urdf', filename: 'invalid-capsule.urdf', reset_camera: true,
-                urdfText: `<robot name="invalid"><link name="base_link"><visual><geometry><box size="1 1 1"/></geometry></visual><collision><geometry><capsule ${attributes}/></geometry></collision></link></robot>`,
-            }, '*'), attributes);
+            await sendModel(`<robot name="invalid"><link name="base_link"><visual><geometry><box size="1 1 1"/></geometry></visual><collision><geometry><capsule ${attributes}/></geometry></collision></link></robot>`, 'invalid-capsule.urdf');
             await page.waitForFunction(() => window.vscodeMessages.some(m => m.type === 'error'), null, { polling: 100 });
             const after = await page.evaluate(() => ({
                 uuid: window.bridge.urdfStore.robot.uuid,
@@ -249,18 +254,80 @@ async function main() {
         await rejectUpdate('radius="0.1" length="NaN"', true);
         await load(jointBody, 1);
 
-        // A failed update must not orphan the old model's asynchronous mesh load.
+        // Hold a real STL response while a newer invalid request and a newer valid request finish.
         delayedMesh = new Promise(resolve => { releaseMesh = resolve; });
-        await page.evaluate(() => { window.bridge.vscodeSettings.cacheMesh = false; });
-        await load('<link name="base_link"><visual><geometry><box size="1 1 1"/></geometry></visual><collision name="delayed_collision"><geometry><mesh filename="delayed.stl"/></geometry></collision></link>', 1);
+        const meshRequested = page.waitForRequest('https://models.test/delayed.stl');
+        const stale = await sendModel(`<robot name="slow"><link name="base">${visual('slowMesh', 'delayed.stl', '0 0 1')}</link></robot>`, 'slow.urdf');
+        await meshRequested;
         await rejectUpdate('radius="-1" length="0.4"');
+        const source = '<robot name="same"><link name="base"/></robot>';
+        async function waitForCommit(id) {
+            await page.waitForFunction(id => window.vscodeMessages.some(m => m.type === 'previewLoaded' && m.requestId === id), id);
+        }
+        await waitForCommit(await sendModel(source, 'same.urdf', 'file:///a'));
+        const first = await page.evaluate(() => window.bridge.urdfStore.robot.uuid);
+        await waitForCommit(await sendModel(source, 'same.urdf', 'file:///b'));
+        const second = await page.evaluate(() => window.bridge.urdfStore.robot.uuid);
+        assert.notEqual(first, second);
+        const finished = page.waitForEvent('requestfinished', r => r.url().endsWith('/delayed.stl'));
         releaseMesh();
-        await page.waitForFunction(() => {
-            const collider = window.bridge.urdfStore.robot.colliders.delayed_collision;
-            return collider.children.length === 1 && collider.children[0].material.opacity === 0.35;
-        }, null, { polling: 100 });
-        await page.evaluate(() => { window.bridge.vscodeSettings.cacheMesh = true; });
-        console.log('Invalid initial load, update, reload, recovery and pending mesh preservation passed');
+        await finished;
+        await page.evaluate(stale => window.postMessage({ type: 'urdf', requestId: stale, urdfText: '<broken' }, '*'), stale);
+        await waitForCommit(await sendModel(source, 'same.urdf', 'file:///b'));
+        assert.notEqual(await page.evaluate(() => window.bridge.urdfStore.robot.uuid), second);
+        assert.equal(await page.evaluate(stale => window.vscodeMessages.some(m =>
+            m.requestId === stale && (m.type === 'previewLoaded' || m.type === 'error')), stale), false);
+        assert.equal(await page.evaluate(() => window.bridge.vscodeSettings.modelUri), 'file:///b/same.urdf');
+        console.log('Delayed mesh, stale payload, identical source across directories and refresh passed');
+
+        // Identical source geometry in two package roots, with a different STL under the same name.
+        const chain = Array.from({ length: 128 }, (_, i) =>
+            `<link name="link_${i}"><visual name="v${i}"><geometry><mesh filename="triangle.stl"/></geometry></visual></link>` +
+            (i ? `<joint name="j${i}" type="fixed"><parent link="link_${i - 1}"/><child link="link_${i}"/><origin xyz="0 0 1"/></joint>` : '')
+        ).join('');
+        for (const [dir, width] of [['left', 1], ['right', 2]]) {
+            const url = `https://models.test/${dir}/triangle.stl`;
+            const prepared = `<robot name="chain">${chain.replaceAll('filename="triangle.stl"', `filename="${url}"`)}</robot>`;
+            await waitForCommit(await sendModel(prepared, 'chain.urdf', `file:///${dir}`));
+            const shape = await page.evaluate(() => {
+                const { robot } = window.bridge.urdfStore;
+                const box = new window.bridge.Box3().setFromObject(robot.visual.v127);
+                return [Object.keys(robot.links).length, box.max.x - box.min.x];
+            });
+            assert.deepEqual(shape, [128, width]);
+            assert.equal(requests.filter(name => name === `${dir}/triangle.stl`).length, 1);
+        }
+        console.log('128-link models loaded one shared mesh per directory with distinct geometry');
+
+        const jointSource = `<robot name="joint_cache">${jointBody}</robot>`;
+        const cacheDir = 'file:///cache/a';
+        await waitForCommit(await sendModel(jointSource, 'arm.urdf', cacheDir));
+        const pose = await page.evaluate(() => {
+            const { camera, controls, urdfStore, vscodeSettings } = window.bridge;
+            vscodeSettings.cacheJointValues = true;
+            camera.position.set(4, 5, 6);
+            controls.target.set(0.1, 0.2, 0.3);
+            controls.update();
+            urdfStore.robot.setJointValue('retained_joint', 0.6);
+            urdfStore.jointValues.retained_joint = 0.6;
+            return camera.position.toArray();
+        });
+        await waitForCommit(await sendModel(jointSource, 'arm.urdf', 'file:///cache/b'));
+        assert.equal(await page.evaluate(() => window.bridge.urdfStore.jointValues.retained_joint), 0);
+        await waitForCommit(await sendModel(jointSource, 'arm.urdf', cacheDir));
+        close(await page.evaluate(() => window.bridge.camera.position.toArray()), pose);
+        assert.equal(await page.evaluate(() => window.bridge.urdfStore.jointValues.retained_joint), 0.6);
+        async function residentGeometries() {
+            return page.evaluate(async () => {
+                await new Promise(requestAnimationFrame);
+                await new Promise(requestAnimationFrame);
+                return window.bridge.renderer.info.memory.geometries;
+            });
+        }
+        const initialGeometries = await residentGeometries();
+        for (let i = 0; i < 4; i++) await waitForCommit(await sendModel(jointSource, 'arm.urdf', cacheDir));
+        assert.equal(await residentGeometries(), initialGeometries, 'reloading leaves GPU geometry count stable');
+        console.log('Per-document joint/camera restoration and GPU geometry disposal passed');
 
         // A known plane provides real raycast intersections for numeric measurements.
         await load('<link name="base_link"><visual><origin xyz="0 0 -0.025"/><geometry><box size="4 4 0.05"/></geometry></visual></link>', 1);
@@ -376,6 +443,16 @@ async function main() {
         assert.deepEqual(await page.evaluate(() => window.vscodeMessages.filter(m => m.type === 'error')), []);
         assert.equal(await page.evaluate(() => window.bridge.REVISION), '186');
         assert(await page.evaluate(() => window.bridge.camera.position.constructor === window.bridge.Vector3), 'scene and bridge share Three.js');
+        const idleFrames = await page.evaluate(async () => {
+            const nextFrame = () => new Promise(requestAnimationFrame);
+            await nextFrame();
+            await nextFrame();
+            const before = window.bridge.renderer.info.render.frame;
+            for (let i = 0; i < 20; i++) await nextFrame();
+            return window.bridge.renderer.info.render.frame - before;
+        });
+        console.log('Idle scene draws over 20 animation frames:', idleFrames);
+        assert.equal(idleFrames, 0);
         console.log('Settings panel and shared Three.js revision 186 passed');
     } finally {
         await browser?.close();

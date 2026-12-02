@@ -1,18 +1,11 @@
-// The module 'vscode' contains the VS Code extensibility API
-// Import the module and reference it with the alias vscode in your code below
 import * as path from "path";
 import * as vscode from "vscode";
-import {
-    extractMissingPackageFromErrorMessage,
-    findMissingPackagesInUrdf,
-    getWebviewContent,
-    isUrdfOrXacroFile,
-    isXacroFile,
-    resolveVariablesInObject,
-} from "./extension-utils";
+import { getWebviewContent, isUrdfOrXacroFile, isXacroFile } from "./extension-utils";
 import localize, { localizeInstance } from "./localize";
-import { xacroParser } from "./xacro-parser-instance";
-import { XMLSerializer, type Document as XmlDocument } from "@xmldom/xmldom";
+import { createXacroParser } from "./xacro-parser-instance";
+import { resolvePackageRoots } from "./resource-paths";
+import type { PreviewModel } from "./preview-message";
+import { preparePreview } from "./prepare-preview";
 
 interface WebviewVscodeSettingsPayload {
     cacheMesh?: boolean;
@@ -147,82 +140,27 @@ function getWebviewSettingsPayload(
     };
 }
 
-// Pull <param name="initial_value">VALUE</param> out of
-// <state_interface name="position"> inside each <joint name="X"> inside any
-// <ros2_control> block. Values are radians for revolute joints / meters for
-// prismatic, per URDF/ROS convention — no unit conversion needed.
-function extractInitialJointValues(urdfText: string): Record<string, number> {
-    const out: Record<string, number> = {};
-    const blockRe =
-        /<ros2_control\b[\s\S]*?<\/ros2_control>/g;
-    const jointRe =
-        /<joint\b[^>]*\bname="([^"]+)"[^>]*>([\s\S]*?)<\/joint>/g;
-    const initRe =
-        /<state_interface\b[^>]*\bname="position"[^>]*>[\s\S]*?<param\b[^>]*\bname="initial_value"[^>]*>\s*([^<\s][^<]*?)\s*<\/param>/;
-
-    let block: RegExpExecArray | null;
-    while ((block = blockRe.exec(urdfText)) !== null) {
-        let joint: RegExpExecArray | null;
-        const jointScan = new RegExp(jointRe);
-        while ((joint = jointScan.exec(block[0])) !== null) {
-            const m = joint[2].match(initRe);
-            if (!m) continue;
-            const value = Number(m[1]);
-            if (Number.isFinite(value)) {
-                out[joint[1]] = value;
-            }
-        }
-    }
-    return out;
+export function activate(context: vscode.ExtensionContext) {
+    registerPreview(context, vscode);
 }
 
-// This method is called when your extension is activated
-// Your extension is activated the very first time the command is executed
-export function activate(context: vscode.ExtensionContext) {
-    let config = vscode.workspace.getConfiguration("urdf-visualizer"); // 插件设置
-    let packagesResolved = resolveVariablesInObject(
-        // @ts-ignore
-        config.get<object>("packages"),
-        vscode.workspace.workspaceFolders?.[0]
-    ); // ROS 功能包路径
-
-    let activePanel: vscode.WebviewPanel | null = null; // 保存当前打开的 Webview panel
-
-    let previousDocument: vscode.TextDocument | null = null; // 保存上一个document
-
-    // When the lock is on, this holds the document the user explicitly locked
-    // onto; saves to any other file then re-render *this* doc instead. Set on
-    // lock-on (via configChange reconciliation), cleared on lock-off. Kept
-    // separate from previousDocument so the editor-switch logic stays clean.
-    let lockedDocument: vscode.TextDocument | null = null;
-
-    let uriPrefix: string | null = null; // 保存当前文件的 URI 前缀
-
-    const serializer = new XMLSerializer(); // XML 序列化器
+export function registerPreview(context: vscode.ExtensionContext, api: Pick<typeof vscode, "commands" | "window" | "workspace">) {
+    let panel: vscode.WebviewPanel | undefined;
+    let target: vscode.TextDocument | undefined;
+    type Snapshot = { document: vscode.TextDocument; sourceVersion: number; model: PreviewModel; roots: vscode.Uri[] };
+    let submitted: Snapshot | undefined;
+    let displayed: Snapshot | undefined;
+    let retryAfterRestore = false;
+    let locked: vscode.TextDocument | undefined;
+    let version = 0;
+    let committedVersion = 0;
+    let ready = false;
+    let needsReplay = false;
     const promptedMissingPackages = new Set<string>();
+    const configFor = (document = target) => api.workspace.getConfiguration("urdf-visualizer", document?.uri);
 
-    function formatMissingPackageNames(packageNames: string[]) {
-        return packageNames.map((packageName) => `"${packageName}"`).join(", ");
-    }
-
-    function postLockStateToWebview() {
-        activePanel?.webview.postMessage({
-            type: "settings",
-            vscodeSettings: {
-                lockToPreviewedFile: !!lockedDocument,
-            },
-        });
-    }
-
-    function clearLockedDocument(syncWebview = true) {
-        if (!lockedDocument) {
-            return;
-        }
-
-        lockedDocument = null;
-        if (syncWebview) {
-            postLockStateToWebview();
-        }
+    function postLockState() {
+        void panel?.webview.postMessage({ type: "settings", vscodeSettings: { lockToPreviewedFile: !!locked } });
     }
 
     async function promptMissingPackages(packageNames: string[]) {
@@ -249,350 +187,185 @@ export function activate(context: vscode.ExtensionContext) {
                   )
                 : localize(
                       "extension.message.packageMissing.multiple",
-                      formatMissingPackageNames(newMissingPackages)
+                      newMissingPackages.map(name => `"${name}"`).join(", ")
                   );
 
-        const selected = await vscode.window.showErrorMessage(
+        const selected = await api.window.showErrorMessage(
             message,
             openSettingsLabel
         );
 
         if (selected === openSettingsLabel) {
-            await vscode.commands.executeCommand(
+            await api.commands.executeCommand(
                 "workbench.action.openSettings",
                 "@id:urdf-visualizer.packages"
             );
         }
     }
 
-    // 设置 ROS 功能包路径
-    xacroParser.rospackCommands = {
-        find: function (pkg: string) {
-            if (packagesResolved && packagesResolved[pkg]) {
-                return packagesResolved[pkg];
-            } else {
-                throw new Error(`Package "${pkg}" not found`);
-            }
-        },
-    };
+    function sendModel(owner: vscode.WebviewPanel, snapshot: Snapshot) {
+        submitted = snapshot;
+        owner.webview.options = { enableScripts: true, localResourceRoots: snapshot.roots };
+        return owner.webview.postMessage(snapshot.model);
+    }
 
-    // 向 webview 发送完整的 URDF 文件内容
-    function sendURDFContent(
-        document: vscode.TextDocument,
-        other_params: object = {},
-        message_type = "urdf"
-    ) {
-        if (!activePanel) {
+    async function preview(document: vscode.TextDocument, resetCamera = false) {
+        target = document;
+        submitted = undefined;
+        retryAfterRestore = false;
+        const requestId = ++version;
+        const owner = panel;
+        if (!owner || !ready || !owner.visible) {
+            needsReplay = true;
             return;
         }
-        // 获取文件名和工作目录
-        const workingPath = path.dirname(document.fileName);
-        const fileName = path.basename(document.fileName);
-
-        // 设置 Webview 标题为当前文件名+Preview
-        activePanel.title = fileName + " Preview";
-
-        if (isXacroFile(document)) {
-            // console.log(document.getText());
-            xacroParser.workingPath = workingPath;
-            xacroParser
-                .parse(document.getText())
-                // @ts-ignore
-                .then((data: XmlDocument) => {
-                    sendURDF(serializer.serializeToString(data, { requireWellFormed: true }));
-                })
-                .catch((error: unknown) => {
-                    vscode.window.showErrorMessage(
-                        error instanceof Error ? error.message : String(error)
-                    );
-                });
-        } else {
-            sendURDF(document.getText());
-        }
-        // 发送 URDF 文件内容
-        function sendURDF(urdfText: string) {
-            // Remove <visual>/<collision> blocks whose <geometry> is effectively
-            // empty (no child element; only whitespace and/or XML comments).
-            // URDFLoader does `geometry.children[0].nodeName` without a null-check
-            // and crashes the entire parse, dropping every link/joint after it.
-            // TODO: remove once gkjohnson/urdf-loaders adds null-check at
-            //       URDFLoader.js:~520 (`n.children[0].nodeName`).
-            urdfText = urdfText.replace(
-                /<(visual|collision)\b[^>]*>(?:(?!<\/\1>)[\s\S])*?<geometry>(?:\s|<!--[\s\S]*?-->)*<\/geometry>(?:(?!<\/\1>)[\s\S])*?<\/\1>/g,
-                ""
-            );
-
-            // Strip <gazebo> blocks. They carry ignition:/sdf: namespaced
-            // attributes whose prefix isn't declared in the merged output's
-            // root scope; URDFLoader trips on the dangling namespace ref.
-            urdfText = urdfText
-                .replace(/<gazebo\b[^>]*\/>/g, "")
-                .replace(/<gazebo\b[\s\S]*?<\/gazebo>/g, "");
-
-            // Rewrite file://<abs-path-of-a-known-package>/ -> package://<name>/.
-            // Python xacro emits file:// URLs from $(find pkg) in sim branches,
-            // and URDFLoader treats absolute file:// URLs as relative to the URDF
-            // dir, producing 404s. Routing them through the package resolver fixes
-            // it without modifying URDFLoader.
-            if (packagesResolved) {
-                for (const [pkgName, pkgDir] of Object.entries(
-                    packagesResolved as Record<string, string>
-                )) {
-                    if (!pkgDir) continue;
-                    urdfText = urdfText
-                        .split(`file://${pkgDir}/`)
-                        .join(`package://${pkgName}/`);
-                }
+        needsReplay = false;
+        const current = () => owner === panel && version === requestId;
+        const filename = path.posix.basename(document.uri.path);
+        void owner.webview.postMessage({ type: "previewStart", requestId });
+        try {
+            const directory = vscode.Uri.joinPath(document.uri, "..");
+            const roots = resolvePackageRoots(configFor(document).get("packages", {}), directory,
+                api.workspace.getWorkspaceFolder(document.uri), api.workspace.workspaceFolders);
+            const sourceVersion = document.version;
+            let source: Parameters<typeof preparePreview>[0] = document.getText();
+            if (isXacroFile(document)) {
+                // YAML expressions are synchronous and need real filesystem containment checks.
+                const native = directory.scheme === "file" || directory.scheme === "vscode-remote";
+                const workspaceRoots = (api.workspace.workspaceFolders ?? [])
+                    .filter(f => native && f.uri.scheme === directory.scheme && f.uri.authority === directory.authority)
+                    .map(f => f.uri.fsPath);
+                const parser = createXacroParser(workspaceRoots);
+                parser.workingPath = directory.fsPath;
+                parser.rospackCommands = { find: name => {
+                    const root = roots.get(name);
+                    if (!root) throw new Error(`Package "${name}" not found`);
+                    return root.scheme === directory.scheme && root.authority === directory.authority
+                        ? root.fsPath : root.toString();
+                } };
+                parser.getFileContents = async filename => {
+                    const pkg = /^package:\/\/([^/]+)\/(.*)$/.exec(filename);
+                    let uri: vscode.Uri;
+                    if (pkg) {
+                        const root = roots.get(pkg[1]);
+                        if (!root) throw new Error(`Package "${pkg[1]}" not found`);
+                        uri = vscode.Uri.joinPath(root, pkg[2]);
+                    } else if (/^[a-z][\w+.-]*:\/\//i.test(filename)) {
+                        uri = vscode.Uri.parse(filename);
+                    } else {
+                        uri = directory.with({ path: vscode.Uri.file(filename).path });
+                    }
+                    return Buffer.from(await api.workspace.fs.readFile(uri)).toString("utf8");
+                };
+                source = await parser.parse(source);
             }
-
-            // Extract initial joint positions from <ros2_control> before we
-            // forget about them. ros2_control is non-standard URDF; the
-            // visualizer otherwise defaults every joint to 0. Values are in
-            // radians (for revolute) per URDF/ROS convention.
-            const initialJointValues = extractInitialJointValues(urdfText);
-
-            const missingPackages = findMissingPackagesInUrdf(
-                urdfText,
-                packagesResolved as Record<string, string> | undefined
-            );
+            if (!current()) return;
+            const { missingPackages, ...model } = preparePreview(source, directory, roots, uri => owner.webview.asWebviewUri(uri));
             void promptMissingPackages(missingPackages);
-
-            activePanel?.webview.postMessage({
-                type: message_type,
-                urdfText: urdfText,
-                packages: packagesResolved,
-                workingPath: workingPath,
-                filename: fileName,
-                initialJointValues,
-                ...other_params,
+            await sendModel(owner, {
+                document, sourceVersion,
+                roots: [context.extensionUri, directory, ...(api.workspace.workspaceFolders ?? []).map(f => f.uri), ...roots.values()],
+                model: { type: "urdf", requestId, ...model, filename, modelUri: document.uri.toString(), reset_camera: resetCamera },
             });
+        } catch (error) {
+            if (current()) void api.window.showErrorMessage(`${filename}: ${error instanceof Error ? error.message : String(error)}`);
         }
     }
 
-    const previewCommand = vscode.commands.registerCommand(
-        "urdf-visualizer.previewURDFXacro", // 预览 URDF 或 Xacro 文件
-        () => {
-            const editor = vscode.window.activeTextEditor;
-            if (editor && isUrdfOrXacroFile(editor.document)) {
-                if (activePanel) {
-                    // 如果已有Webview panel,则直接重新显示
-                    activePanel.reveal(vscode.ViewColumn.Beside);
-                    // 更新 previousDocument
-                    previousDocument = editor.document;
-                    if (lockedDocument && lockedDocument !== editor.document) {
-                        clearLockedDocument();
-                    } else {
-                        postLockStateToWebview();
-                    }
+    function openPreview(resource?: vscode.Uri) {
+        const editor = api.window.activeTextEditor;
+        const document = resource ? api.workspace.textDocuments.find(doc => doc.uri.toString() === resource.toString()) : editor?.document;
+        if (!document || !isUrdfOrXacroFile(document)) return;
+        if (panel) {
+            if (locked !== document) locked = undefined;
+            target = document;
+            panel.reveal(vscode.ViewColumn.Beside);
+            postLockState();
+            void preview(document, true);
+            return;
+        }
+        target = document;
+        const owner = api.window.createWebviewPanel("urdfVisualizer", "URDF/Xacro Preview", vscode.ViewColumn.Beside,
+            { enableScripts: true, retainContextWhenHidden: true });
+        panel = owner;
+        owner.onDidDispose(() => {
+            ++version;
+            panel = undefined;
+            target = locked = undefined;
+            submitted = displayed = undefined;
+            retryAfterRestore = false;
+            needsReplay = ready = false;
+        });
+        owner.onDidChangeViewState(() => {
+            if (!owner.visible && committedVersion !== version) {
+                ++version;
+                needsReplay = true;
+            } else if (owner.visible && ready && needsReplay && target) {
+                void preview(target, true);
+            }
+        });
+        owner.webview.onDidReceiveMessage(message => {
+            if (panel !== owner) return;
+            if (message.type === "webviewReady" && target) {
+                ready = true;
+                const settings = getWebviewSettingsPayload(configFor());
+                settings.vscodeSettings.lockToPreviewedFile = !!locked;
+                void owner.webview.postMessage({ type: "init", i18n: localizeInstance.bundle, ...settings });
+                if (displayed && owner.visible) {
+                    // A fresh Webview has no scene to retain if the new target fails again.
+                    retryAfterRestore = committedVersion !== version || target.version !== displayed.sourceVersion;
+                    const requestId = ++version;
+                    void owner.webview.postMessage({ type: "previewStart", requestId });
+                    void sendModel(owner, { ...displayed, model: { ...displayed.model, requestId, reset_camera: true } });
                 } else {
-                    clearLockedDocument(false);
-                    // 还没有Webview panel, 则创建
-                    activePanel = vscode.window.createWebviewPanel(
-                        "urdfVisualizer",
-                        "URDF/Xacro Preview",
-                        vscode.ViewColumn.Beside,
-                        {
-                            enableScripts: true, // 启用 JS
-                            retainContextWhenHidden: true, // 隐藏时保留内容
-                        }
-                    );
-
-                    // 当用户关闭 Webview 时, 将 panel 设为 null
-                    activePanel.onDidDispose(() => {
-                        activePanel = null;
-                        lockedDocument = null;
-                    });
-
-                    // 渲染 HTML
-                    const htmlContent = getWebviewContent(context, activePanel);
-                    if (!htmlContent) {
-                        vscode.window.showErrorMessage(
-                            "Failed to load preview"
-                        );
-                        return;
-                    }
-                    activePanel.webview.html = htmlContent;
-                    activePanel.iconPath = vscode.Uri.file(
-                        path.join(
-                            context.extensionPath,
-                            "media",
-                            "icons",
-                            "URDF-Visualizer.png"
-                        )
-                    );
-
-                    uriPrefix = activePanel.webview.asWebviewUri(
-                        vscode.Uri.file(path.dirname(editor.document.fileName))
-                    ).authority;
-
-                    // 更新 previousDocument
-                    previousDocument = editor.document;
-
-                    // 监听 Webview 发送的消息
-                    activePanel.webview.onDidReceiveMessage((message) => {
-                        if (message.type === "webviewReady") {
-                            // Webview 已准备好, 发送初始化信息.
-                            // Inject runtime lock state on top of the config
-                            // payload so a webview reload picks up the
-                            // extension's current lockedDocument.
-                            const settingsPayload = getWebviewSettingsPayload(
-                                config
-                            );
-                            settingsPayload.vscodeSettings.lockToPreviewedFile =
-                                !!lockedDocument;
-                            const document =
-                                lockedDocument ??
-                                previousDocument ??
-                                editor.document;
-                            sendURDFContent(
-                                document,
-                                {
-                                    i18n: localizeInstance.bundle,
-                                    reset_camera: true,
-                                    uriPrefix: uriPrefix,
-                                    ...settingsPayload,
-                                },
-                                "init"
-                            );
-                        } else if (message.type === "getNewURDF") {
-                            // 获取新的 URDF 文件内容.
-                            // When locked, reload re-renders the locked doc
-                            // regardless of which editor is active.
-                            let document: vscode.TextDocument | null =
-                                lockedDocument;
-                            if (!document) {
-                                const editor = vscode.window.activeTextEditor;
-                                document = previousDocument;
-                                if (
-                                    editor &&
-                                    isUrdfOrXacroFile(editor.document)
-                                ) {
-                                    document = editor.document;
-                                    previousDocument = document;
-                                }
-                            }
-                            if (document) {
-                                sendURDFContent(document, {
-                                    reset_camera: true,
-                                    uriPrefix: uriPrefix,
-                                });
-                            }
-                        } else if (message.type === "toggleLockToPreviewedFile") {
-                            // Pure runtime state — no config persistence.
-                            // Lock-on captures the currently previewed doc;
-                            // lock-off clears it. Then broadcast the new
-                            // state so the badge UI reflects it.
-                            lockedDocument = lockedDocument
-                                ? null
-                                : previousDocument;
-                            postLockStateToWebview();
-                        } else if (message.type === "error") {
-                            // 报错
-                            const missingPackage =
-                                extractMissingPackageFromErrorMessage(
-                                    message.message
-                                );
-
-                            if (missingPackage) {
-                                void promptMissingPackages([missingPackage]);
-                            } else {
-                                vscode.window.showErrorMessage(message.message);
-                            }
-                        }
-                    });
+                    void preview(locked ?? target, true);
+                }
+            } else if (message.type === "getNewURDF" && target) {
+                void preview(locked ?? target, true);
+            } else if (message.type === "toggleLockToPreviewedFile") {
+                locked = locked ? undefined : displayed?.document;
+                if (locked && locked !== target) void preview(locked);
+                postLockState();
+            } else if (message.requestId === version && target) {
+                if (message.type === "previewLoaded" && submitted?.model.requestId === version) {
+                    committedVersion = version;
+                    displayed = submitted;
+                    owner.title = displayed.model.filename + " Preview";
+                    if (retryAfterRestore) void preview(locked ?? target, true);
+                } else if (message.type === "error") {
+                    void api.window.showErrorMessage(message.message);
                 }
             }
-        }
-    );
+        });
+        owner.iconPath = vscode.Uri.joinPath(context.extensionUri, "media", "icons", "URDF-Visualizer.png");
+        owner.webview.html = getWebviewContent(context, owner) ?? "";
+    }
 
-    // 监听文件保存,更新Webview内容
-    const textSaveListener = vscode.workspace.onDidSaveTextDocument(
-        (document) => {
-            // 检查文件是否为 .urdf 或 .xacro 文件
-            if (
-                config.get<boolean>("renderOnSave", true) &&
-                activePanel &&
-                document.languageId === "xml" &&
-                isUrdfOrXacroFile(document)
-            ) {
-                // When a lock target is set, always re-render it (so saving
-                // an included child xacro re-renders the top-level file).
-                // Otherwise, re-render whatever was just saved.
-                sendURDFContent(lockedDocument ?? document);
+    context.subscriptions.push(
+        api.commands.registerCommand("urdf-visualizer.previewURDFXacro", openPreview),
+        api.workspace.onDidSaveTextDocument(document => {
+            if (panel && isUrdfOrXacroFile(document) && configFor(locked ?? document).get("renderOnSave", true)) {
+                void preview(locked ?? document);
             }
-        }
-    );
-
-    // 监听活动编辑器变化
-    const editorChangeListener = vscode.window.onDidChangeActiveTextEditor(
-        (editor) => {
-            if (!editor) {
-                return;
-            }
-            if (previousDocument && previousDocument === editor.document) {
-                return;
-            }
-            // Lock pins the preview to one document; editor switches
-            // (including incidental focus changes from clicking the badge)
-            // must not swap the preview out.
-            if (lockedDocument) {
-                return;
-            }
-            if (
-                config.get<boolean>("reRenderWhenSwitchFile", true) &&
-                activePanel &&
-                isUrdfOrXacroFile(editor.document)
-            ) {
-                previousDocument = editor.document;
-                sendURDFContent(editor.document, {
-                    reset_camera: true,
-                    uriPrefix: uriPrefix,
-                });
-            }
-        }
-    );
-
-    // 监听插件设置变化
-    const configChangeListener = vscode.workspace.onDidChangeConfiguration(
-        (event) => {
-            config = vscode.workspace.getConfiguration("urdf-visualizer");
-            if (event.affectsConfiguration("urdf-visualizer.packages")) {
-                packagesResolved = resolveVariablesInObject(
-                    // @ts-ignore
-                    config.get<object>("packages"),
-                    vscode.workspace.workspaceFolders?.[0]
-                );
+        }),
+        api.window.onDidChangeActiveTextEditor(editor => {
+            if (panel && editor && !locked && editor.document !== target && isUrdfOrXacroFile(editor.document) &&
+                configFor(editor.document).get("reRenderWhenSwitchFile", true)) void preview(editor.document, true);
+        }),
+        api.workspace.onDidChangeConfiguration(event => {
+            if (!panel || !target) return;
+            if (event.affectsConfiguration("urdf-visualizer.packages", target.uri)) {
                 promptedMissingPackages.clear();
-                if (activePanel) {
-                    activePanel.webview.postMessage({
-                        type: "urdf",
-                        packages: packagesResolved,
-                    });
-                }
+                void preview(target);
             }
-
-            const affectsWebviewSettings = webviewSettingSections.some(
-                (settingKey) =>
-                    event.affectsConfiguration(
-                        `urdf-visualizer.${settingKey}`
-                    )
-            );
-            if (affectsWebviewSettings) {
-                if (activePanel) {
-                    activePanel.webview.postMessage({
-                        type: "settings",
-                        ...getWebviewSettingsPayload(config),
-                    });
-                }
+            if (webviewSettingSections.some(key => event.affectsConfiguration(`urdf-visualizer.${key}`, target?.uri))) {
+                void panel.webview.postMessage({ type: "settings", ...getWebviewSettingsPayload(configFor()) });
             }
-        }
+        }),
+        api.workspace.onDidChangeWorkspaceFolders(() => {
+            if (panel && target) void preview(target);
+        })
     );
-
-    context.subscriptions.push(previewCommand);
-    context.subscriptions.push(textSaveListener);
-    context.subscriptions.push(editorChangeListener);
-    context.subscriptions.push(configChangeListener);
 }
 
-// This method is called when your extension is deactivated
 export function deactivate() {}

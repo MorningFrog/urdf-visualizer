@@ -88,7 +88,7 @@ const hoveredLinkEquivalentBoxSizeStr = computed(() => {
 
 const jointTypeStr = ref('');
 const jointValueStr = ref('');
-watch(() => [urdfStore.robot, urdfStore.hoveredJointName, urdfStore.jointValues[urdfStore.hoveredJointName]],
+watch(() => [urdfStore.robot, urdfStore.hoveredJointName, urdfStore.hoveredJointName ? urdfStore.jointValues[urdfStore.hoveredJointName] : undefined] as const,
     ([, hoveredJointName, jointValue]) => {
         if (hoveredJointName === null) {
             jointTypeStr.value = '';

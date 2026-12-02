@@ -1,3 +1,4 @@
+import { triangulatePolygon } from "@/utils/polygon";
 import { effectScope, type EffectScope, watch } from "vue";
 import * as THREE from "three";
 import type { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
@@ -10,7 +11,6 @@ import {
 import { measureSettings } from "@/stores/measure-settings";
 import { visualSettings } from "@/stores/visual-settings";
 import { urdfStore } from "@/stores/urdf-store";
-import { vscodeSettings } from "@/stores/vscode-settings";
 import { CustomURDFDragControls } from "@/utils/CustomURDFDragControls";
 import { isFrameHelper } from "@/utils/custom-axes";
 import {
@@ -250,15 +250,10 @@ export class MeasureController {
 
             // 重新加载 URDF 时直接退出测量, 避免旧模型上的临时对象残留。
             watch(
-                () => vscodeSettings.urdfText,
-                (newUrdfText, oldUrdfText) => {
-                    if (
-                        oldUrdfText !== undefined &&
-                        newUrdfText !== oldUrdfText
-                    ) {
-                        measureStore.mode = MeasureMode.None;
-                        this.reset();
-                    }
+                () => urdfStore.robot,
+                () => {
+                    measureStore.mode = MeasureMode.None;
+                    this.reset();
                 }
             );
         });
@@ -548,6 +543,7 @@ export class MeasureController {
 
         const committedPoint = point.clone();
         const previousPoint = this.pointArray[this.pointArray.length - 1];
+        if (previousPoint?.equals(committedPoint)) return;
         this.pointArray.push(committedPoint);
 
         this.updateEnsuredPoints();
@@ -741,10 +737,6 @@ export class MeasureController {
         this.updateVertexBuffer(this.ensuredPolyline, vertices);
     }
 
-    /**
-     * 面积测量使用简单扇形三角剖分。
-     * 这和旧版实现一致, 适合常见的凸多边形测量场景。
-     */
     private updateEnsuredFaces(vertices: THREE.Vector3[]) {
         if (!this.ensuredFaces) {
             return;
@@ -768,16 +760,12 @@ export class MeasureController {
             positionArray[index * 3 + 2] = point.z;
         });
 
-        const indices: number[] = [];
-        for (let i = 2; i < vertices.length; i++) {
-            indices.push(0, i - 1, i);
-        }
-
         geometry.setAttribute(
             "position",
             new THREE.BufferAttribute(positionArray, 3)
         );
-        geometry.setIndex(indices);
+        geometry.setIndex(triangulatePolygon(vertices));
+        geometry.computeBoundingSphere();
         geometry.computeVertexNormals();
     }
 
