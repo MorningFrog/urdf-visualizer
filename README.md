@@ -93,4 +93,8 @@ Use the following prefixes for the initial appearance of a preview. You can adju
 
 ## What changed in 5.3.0
 
-Rapid saves and file switches show the most recently requested model. If parsing fails, the previous model stays visible. Multi-root workspaces resolve package paths from the model’s own folder. Concave area measurements match the displayed fill, and a stationary scene stops redrawing. [Full changelog](CHANGELOG.md) · [Development and testing](DEVELOPING.md)
+- **Fixed** Stale previews after rapid saves or file switches, incorrect package paths in multi-root workspaces, and incorrect concave polygon areas.
+- **Added** New recordings show joint controls, multiple coordinate labels and consecutive segment lengths.
+- **Improved** Idle scenes stop redrawing. Repeated mesh references share a load, and replaced models release GPU resources.
+
+[Full changelog](CHANGELOG.md) · [Development and testing](DEVELOPING.md)
