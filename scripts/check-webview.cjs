@@ -383,9 +383,11 @@ async function main() {
         await start(3);
         for (const point of points) await select(point);
         await page.keyboard.press('Enter');
-        await expectLabel(0.5, 'm^2');
+        await expectLabel(0.5, 'm²');
         await page.evaluate(() => { window.bridge.visualSettings.lengthUnit = 'centimeter'; });
-        await expectLabel(5000, 'cm^2');
+        await expectLabel(5000, 'cm²');
+        await page.evaluate(() => { window.bridge.visualSettings.lengthUnit = 'millimeter'; });
+        await expectLabel(500000, 'mm²');
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => window.bridge.measureStore.mode === 'none', null, { polling: 100 });
         assert.equal(await page.evaluate(() => {

@@ -1162,11 +1162,11 @@ export class MeasureController {
     private getLengthUnitString(square = false): string {
         switch (visualSettings.lengthUnit) {
             case LengthUnit.Meters:
-                return square ? "m^2" : "m";
+                return square ? "m²" : "m";
             case LengthUnit.Centimeters:
-                return square ? "cm^2" : "cm";
+                return square ? "cm²" : "cm";
             case LengthUnit.Millimeters:
-                return square ? "mm^2" : "mm";
+                return square ? "mm²" : "mm";
             default:
                 return "";
         }

@@ -72,7 +72,7 @@ const hoveredLinkPrincipalInertiaStr = computed(() => {
     }
 
     const { principalMoments } = hoveredLinkInertia.value;
-    return `I1=${measureNumberToString(principalMoments.x)}, I2=${measureNumberToString(principalMoments.y)}, I3=${measureNumberToString(principalMoments.z)} kg*m^2`;
+    return `I1=${measureNumberToString(principalMoments.x)}, I2=${measureNumberToString(principalMoments.y)}, I3=${measureNumberToString(principalMoments.z)} kg·m²`;
 });
 
 const hoveredLinkEquivalentBoxSizeStr = computed(() => {

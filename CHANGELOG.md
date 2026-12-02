@@ -25,6 +25,9 @@
 
 **优化 / Improved**
 
+- 面积测量使用 m²、cm² 和 mm²，主惯量单位显示为 kg·m²。
+
+  Area measurements use m², cm² and mm². Principal moments of inertia use kg·m².
 - 静止场景停止重绘，重复引用的网格只加载一次，替换模型时释放 GPU 资源。
 
   Idle scenes stop redrawing. Repeated mesh references share a load within each model, and replacing a model releases its GPU resources.
